@@ -86,6 +86,10 @@ def _register_builtins():
         log.debug("注册引擎: bbml")
     except ImportError as e:
         log.debug("bbml 未注册: %s", e)
+    try:
+        from live_trader import rules_signal  # noqa: F401  (自注册 candle_*/ma_*)
+    except ImportError as e:
+        log.debug("rules_signal 未注册: %s", e)
 
 
 _register_builtins()

@@ -1,0 +1,56 @@
+# Unified 压测配置 — 5 币种 × 各挂 1 个规则策略 (执行链校准)
+# 每币种单策略 → 仓位槽一对一, 信号↔成交对账干净
+# 规则引擎无模型 (model_path 省略)
+
+strategies:
+  - name: btc_candle_trend
+    engine: candle_trend
+    timeframe: 5m
+    alloc_pct: 0.02
+    symbols: [BTC/USDT:USDT]
+
+  - name: eth_candle_rev
+    engine: candle_rev
+    timeframe: 5m
+    alloc_pct: 0.02
+    symbols: [ETH/USDT:USDT]
+
+  - name: sol_ma510
+    engine: ma_cross_510
+    timeframe: 5m
+    alloc_pct: 0.02
+    symbols: [SOL/USDT:USDT]
+
+  - name: doge_ma1020
+    engine: ma_cross_1020
+    timeframe: 5m
+    alloc_pct: 0.02
+    symbols: [DOGE/USDT:USDT]
+
+  - name: avax_candle_trend
+    engine: candle_trend
+    timeframe: 5m
+    alloc_pct: 0.02
+    symbols: [AVAX/USDT:USDT]
+
+# ── 风控 ─────────────────────────────────────────────────────
+risk:
+  risk_per_trade_pct: 0.01
+  max_daily_loss_pct: 0.10
+  max_consecutive_losses: 8
+  max_open_positions: 5
+  min_equity: 50.0
+  cooldown_after_loss: 300.0
+
+# ── broker ───────────────────────────────────────────────────
+paper:
+  initial_equity: 100.0
+  fee_rate: 0.0004
+
+okx:
+  sandbox: true              # demo trading
+
+# ── 状态/监控 ────────────────────────────────────────────────
+state_dir: live_trader/state_stress
+health:
+  port: 8098

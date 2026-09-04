@@ -94,35 +94,37 @@ class StrategyRunner:
         except Exception as e:
             log.debug("[%s] warmup_bar 异常: %s", self.key, e)
 
-    def on_bar(self, bar: dict):
-        """新已收盘 bar → 引擎 → 动作映射执行"""
+    def on_bar(self, bar: dict) -> dict:
+        """喂已收盘 bar → 引擎判定 → 返回动作 (不执行, 由仲裁后 execute_action)"""
         self.bars_seen += 1
         act = self.engine.on_bar(bar)
         self._last_action = act
-        a = act.get("action", "none")
-        if a in ("open", "close"):
-            self._execute(act, bar)
-        elif a in ("pending", "pending_close"):
-            log.info("[%s] 信号待执行: %s (%s)", self.key, a, act.get("reason"))
-        # hold/none 无动作
+        return act
 
-    # ── 动作 → 下单 ──────────────────────────────────────────
-    def _execute(self, act: dict, bar: dict):
-        a = act["action"]
+    # ── 动作执行 (仲裁后调用) ────────────────────────────────
+    def execute_action(self, act: dict, bar: dict):
+        a = act.get("action")
         side = act.get("side", "long")
-        sig_px = float(act["price"])
+        sig_px = float(act.get("price", 0))
         bar_ts = act.get("bar_ts", bar.get("ts"))
-        if a == "open":
-            self._do_open(sig_px, side, bar_ts)
-        elif a == "close":
+        if a == "close":
             self._do_close(sig_px, side, bar_ts, act.get("reason", ""))
+        elif a in ("open",):
+            self._do_open_smart(sig_px, side, bar_ts, act.get("reason", ""))
 
-    def _do_open(self, sig_px: float, side: str, bar_ts):
-        # 幂等: 已有持仓不再开
-        if self.broker.get_position(self.symbol) is not None:
-            log.warning("[%s] 已有持仓, 忽略开仓 (引擎回滚)", self.key)
-            self._reject_open()
-            return
+    def _do_open_smart(self, sig_px: float, side: str, bar_ts: str, reason: str):
+        """智能开仓: 无仓直接开; 有仓同方向忽略; 反方向 flip (平旧开新)"""
+        pos = self.broker.get_position(self.symbol)
+        if pos is not None:
+            cur = pos.get("side")
+            if cur == side:
+                return  # 已持同向, 无动作
+            # flip: 平旧仓 (记录平仓), 再开新方向
+            qty = float(pos.get("qty") or 0)
+            log.info("[%s] FLIP %s -> %s @ %.2f (平旧仓 %s)",
+                     self.key, cur, side, sig_px, reason)
+            self._do_close(sig_px, cur, bar_ts, f"flip_to_{side}")
+            # 平仓后继续走开仓流程
         # 风控许可
         eq = self.broker.get_equity()
         ok, why = self.risk.can_open(self.key, eq)
@@ -152,7 +154,8 @@ class StrategyRunner:
             oid = r.get("id", "")
         lat = (time.time() - t0) * 1000
         self.rec.record_open(self.name, self.symbol, bar_ts, sig_px, fill_px,
-                             qty, side, order_id=oid, latency_ms=lat)
+                             qty, side, order_id=oid, latency_ms=lat,
+                             extra={"reason": reason})
         self.risk.on_open(self.key)
         log.info("[%s] 开仓 %s @ fill=%.2f (sig=%.2f slip=%.2fbp) qty=%.6f "
                  "order=%s lat=%.0fms", self.key, side, fill_px, sig_px,
@@ -358,6 +361,33 @@ class UnifiedTrader:
                  full.index[-1] if len(full) else "?")
 
     # ── 主循环 ───────────────────────────────────────────────
+    def _dispatch_bar(self, sym: str, bar: dict):
+        """同 symbol 多引擎仲裁分发 (config 声明序 = 优先级)
+
+        每根 bar 只允许一个引擎执行 (OKX 单账户单向持仓单槽):
+        - 无持仓: 第一个发 open/flip 的引擎获得执行, 其余同 bar open 被拒
+        - 有持仓: 仅当前持仓方向翻转时平旧开新; 其他引擎请求被拒
+        全部引擎的信号都记录 (供滑点/冲突分析)。
+        """
+        sym_runners = [r for r in self.runners if r.symbol == sym]
+        # 先喂 bar + 收动作 (引擎状态推进)
+        acts = []
+        for r in sym_runners:
+            act = r.on_bar(bar)   # on_bar 内部已 add_bar + 引擎判定
+            if act.get("action") in ("open", "flip_open"):
+                acts.append((r, act))
+        if not acts:
+            return
+        # 仲裁: 只有第一个能执行
+        winner, wact = acts[0]
+        for r, act in acts[1:]:
+            # 落选引擎: 若已产生开仓意向, 需回滚引擎状态
+            if act.get("action") in ("open", "flip_open"):
+                r._reject_open()
+                log.info("[%s] 同bar冲突, %s 让位给 %s", sym,
+                         r.key, winner.key)
+        winner.execute_action(wact, bar)
+
     def _tick_replay(self):
         """多 symbol feed 交错: 每轮取所有 feed 中时间最早的下一根喂对应 runner"""
         best_sym, best_bar, best_ts = None, None, None
@@ -374,9 +404,7 @@ class UnifiedTrader:
         last = self._last_bar_ts.get(best_sym)
         if last is None or bar["ts"] > last:
             self._last_bar_ts[best_sym] = bar["ts"]
-            for runner in self.runners:
-                if runner.symbol == best_sym:
-                    runner.on_bar(bar)
+            self._dispatch_bar(best_sym, bar)
         return True
 
     def _tick_okx(self):
@@ -391,9 +419,7 @@ class UnifiedTrader:
                 bar = {"ts": ts, "open": float(r.open), "high": float(r.high),
                        "low": float(r.low), "close": float(r.close),
                        "volume": float(r.volume)}
-                for runner in self.runners:
-                    if runner.symbol == sym:
-                        runner.on_bar(bar)
+                self._dispatch_bar(sym, bar)
                 self._last_bar_ts[sym] = ts
 
     def run(self, duration_sec: float = 0):
