@@ -1,0 +1,47 @@
+# Unified 多策略多品种框架配置
+# 模式: paper(回放) / okx(demo sandbox)
+# 注意: bb60/bbml 模型均基于 BTC 训练冻结; 跨品种(ETH)用于"执行链路"
+# 验证, 信号有效性仅对 BTC 有回测背书。
+
+# ── 策略 × 品种 声明 ────────────────────────────────────────
+# 注意: 同一 symbol 同一时刻只能挂一个策略 (OKX 单向持仓单槽),
+# 多策略必须分散到不同 symbol。
+strategies:
+  - name: bb60
+    engine: bb60                 # signal_base 注册表名
+    model_path: bb60_long/bb60_long_model.json
+    timeframe: 5m
+    alloc_pct: 0.1               # 名义资金占比 (风控仓位预算)
+    symbols: [BTC/USDT:USDT]     # bb60 模型基于 BTC 训练
+
+  - name: bbml
+    engine: bbml
+    model_path: bb_ml_reversion/V1/models_btc.json
+    timeframe: 5m
+    alloc_pct: 0.1
+    symbols: [ETH/USDT:USDT]     # bbml 信号跨品种仅执行链路演示
+    # 如需 bbml 也跑 BTC: 移除上方 ETH 行并启用下方行 (但需 bb60 让出 BTC)
+    # symbols: [BTC/USDT:USDT]
+
+# ── 风控 ─────────────────────────────────────────────────────
+# 校准模式 (demo): 冷却/连亏设宽, 保证成交样本量 (核对滑点是目的)
+risk:
+  risk_per_trade_pct: 0.01   # 单笔风险预算 (× alloc_pct × equity)
+  max_daily_loss_pct: 0.10   # 账户日亏 10% 熔断 (校准期放宽)
+  max_consecutive_losses: 8  # 单元连亏 8 笔才暂停 (校准期放宽)
+  max_open_positions: 4      # 账户同时持仓上限 (多单元)
+  min_equity: 50.0
+  cooldown_after_loss: 300.0  # 冷却 5 分钟 (校准期: 快速恢复采集样本)
+
+# ── broker ───────────────────────────────────────────────────
+paper:
+  initial_equity: 100.0
+  fee_rate: 0.0004
+
+okx:
+  sandbox: true              # demo trading
+
+# ── 状态/监控 ────────────────────────────────────────────────
+state_dir: live_trader/state_unified
+health:
+  port: 8097
