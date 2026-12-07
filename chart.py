@@ -198,6 +198,7 @@ def make_chart(
     extra_4h: list | None = None,
     extra_1h: list | None = None,
     dow_marks: dict | None = None,
+    zones: dict | None = None,
     out_dir: str = "/tmp/charts",
     n_bars: int = 48,
 ) -> str:
@@ -215,6 +216,7 @@ def make_chart(
     df_15m: 15m K线 (最左面板)
     levels_15m_chart: 15m 关键位 dict 列表
     dow_marks: 各周期道氏段高低点标记 {"1d": [(idx, price, 'H'/'L'), ...], "4h":..., "1h":..., "15m":...}
+    zones: SMC 区域 {"1d"/"4h"/"1h"/"15m": [{top,bottom,x0,x1,kind,side,label,status}]}
     n_bars: 每面板显示根数 (默认 48)
     """
     import matplotlib
@@ -355,6 +357,8 @@ def make_chart(
         if score_s:
             line1 = f"🔥 {score_s}   |   " + line1
         line2 = (f"距关键位(支撑/阻力 ATR): 4H [{d4}]   1H [{d1}]")
+        if info.get("smc"):
+            line2 += f"   |   SMC {info['smc']}"
         pos_ref = info.get("pos_ref", "")
         if pos_ref:
             line2 += f"   |   {pos_ref}"
@@ -402,6 +406,91 @@ def make_chart(
                     alpha=0.9,
                     bbox=dict(boxstyle="round,pad=0.12", facecolor=C_BG,
                               edgecolor=col_e, linewidth=0.3, alpha=0.7))
+
+    # 辅助: 画 SMC 订单区域 (FVG 点线 / OB 实线; 绿=多头区域, 红=空头区域)
+    def _draw_zones(ax, zlist):
+        try:
+            from matplotlib.colors import to_rgba
+        except Exception:
+            to_rgba = None
+        try:
+            y0, y1 = ax.get_ylim()
+            yspan = max(y1 - y0, 1e-9)
+        except Exception:
+            y0, y1, yspan = 0.0, 1.0, 1.0
+
+        def _px_short(p):
+            ap = abs(p)
+            if ap >= 1000:
+                return f"{p / 1000:.1f}k"
+            if ap >= 100:
+                return f"{p:.0f}"
+            if ap >= 1:
+                return f"{p:.2f}"
+            return f"{p:.4g}"
+
+        placed: list[float] = []
+        n_label = 0
+        for z in (zlist or []):
+            try:
+                top, bottom = float(z["top"]), float(z["bottom"])
+                x0, x1 = int(z.get("x0", 0)), int(z.get("x1", 0))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if top <= bottom or x1 < 0:
+                continue
+            # 完全在当前面板价格区间外 → 不画 (文字默认不裁剪, 会飘到面板外)
+            if bottom > y1 or top < y0:
+                continue
+            x0 = max(0, x0)
+            x1 = max(x0, x1)
+            bull = z.get("side") == "bullish"
+            col = C_SUP if bull else C_RES
+            kind = z.get("kind", "OB")
+            status = z.get("status", "")
+            dead = status in ("filled", "broken")
+            age = int(z.get("age") or 0)
+            # 状态用"结构"区分 (只靠 alpha 在日线小面板里读不出来):
+            #   失效 = 无填充 + 虚线边框; 老区域 = 淡填充 + 细实线; 活跃 = 填充 + 实线
+            if dead:
+                face_a, edge_a, lw = 0.0, 0.55, 0.5
+                ls = ":" if kind == "FVG" else "--"
+            elif age > 20:
+                face_a, edge_a, lw = 0.08, 0.80, 0.7
+                ls = ":" if kind == "FVG" else "-"
+            else:
+                face_a, edge_a, lw = 0.16, 1.0, 1.0
+                ls = ":" if kind == "FVG" else "-"
+            if to_rgba is not None:
+                face, edge = to_rgba(col, face_a), to_rgba(col, edge_a)
+            else:
+                face, edge = col, col
+            ax.add_patch(Rectangle(
+                (x0, bottom), max(1, x1 - x0 + 1), top - bottom,
+                facecolor=face, edgecolor=edge, linewidth=lw,
+                linestyle=ls, zorder=1.2))
+            # 失效区域只留轮廓; 活跃区域最多标 3 个, 做纵向防碰撞
+            if dead or n_label >= 3:
+                continue
+            ly = min(max(top, y0 + 0.02 * yspan), y1 - 0.02 * yspan)
+            if any(abs(ly - py) < 0.05 * yspan for py in placed):
+                continue
+            placed.append(ly)
+            n_label += 1
+            tag = z.get("label") or f"{kind}{'多' if bull else '空'}"
+            st = {"fresh": "新", "touched": "触"}.get(status, "")
+            label = f"{tag}{('·' + st) if st else ''} {_px_short((top + bottom) / 2)}"
+            # 靠近右边界时标签向左排, 避免被 x 轴裁掉
+            xr = ax.get_xlim()
+            if x0 > xr[1] - 8:
+                lx, ha = x0 - 0.6, "right"
+            else:
+                lx, ha = x0 + 0.6, "left"
+            ax.text(lx, ly, label,
+                    color=col, fontsize=6, va="bottom", ha=ha,
+                    alpha=0.95, zorder=6, clip_on=True,
+                    bbox=dict(boxstyle="round,pad=0.08", facecolor=C_BG,
+                              edgecolor="none", alpha=0.35))
 
     # 辅助: 画道氏 HH/HL 序列标记 (HH=更高高点黄倒三角, HL=更高低点蓝正三角)
     def _draw_dow_marks(ax, marks):
@@ -477,6 +566,7 @@ def make_chart(
     # 1H 主图: 最近 20 根线性回归线 + 道氏段高低点
     _draw_regression(ax1, c, x, win=20)
     _draw_dow_marks(ax1, (dow_marks or {}).get("1h", []))
+    _draw_zones(ax1, (zones or {}).get("1h", []))
     # 1H 面板: 最近的大周期位 (虚线参考, 只叠加最近的 1-2 条)
     if extra_1h:
         for lv in extra_1h:
@@ -551,6 +641,7 @@ def make_chart(
         ax15.axhline(price_last, color=C_MA60, linewidth=0.7, alpha=0.4, linestyle=":")
         _draw_regression(ax15, c15, x15, win=20)
         _draw_dow_marks(ax15, (dow_marks or {}).get("15m", []))
+        _draw_zones(ax15, (zones or {}).get("15m", []))
         _draw_extra(ax15, x15[-1], extra_15m, "↑")  # 最近大周期位参考
         ax15.set_title(f"15M (最近 {len(d15)} 根)", color=C_DIM, fontsize=9, loc="left")
         ax15.set_ylabel("15M", color=C_TEXT, fontsize=8)
@@ -610,6 +701,7 @@ def make_chart(
         axd.axhline(price_last, color=C_MA60, linewidth=0.7, alpha=0.4, linestyle=":")
         _draw_regression(axd, cd, xd, win=20)
         _draw_dow_marks(axd, (dow_marks or {}).get("1d", []))
+        _draw_zones(axd, (zones or {}).get("1d", []))
         _draw_extra(axd, xd[-1], extra_1d, "↑")  # 最近大周期位参考
         axd.set_title(f"日线 (最近 {len(dd)} 根)", color=C_DIM, fontsize=9, loc="left")
         axd.set_ylabel("1D", color=C_TEXT, fontsize=8)
@@ -668,6 +760,7 @@ def make_chart(
         ax3.axhline(price_last, color=C_MA60, linewidth=0.7, alpha=0.4, linestyle=":")
         _draw_regression(ax3, c4, x4, win=20)
         _draw_dow_marks(ax3, (dow_marks or {}).get("4h", []))
+        _draw_zones(ax3, (zones or {}).get("4h", []))
         _draw_extra(ax3, x4[-1], extra_4h, "↑")  # 最近大周期位参考
         ax3.set_title(f"4H 大周期 (最近 {len(d4)} 根)", color=C_DIM, fontsize=9, loc="left")
         ax3.set_ylabel("4H", color=C_TEXT, fontsize=8)

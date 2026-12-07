@@ -70,6 +70,30 @@ feishu_image:
   enabled: true         # 已开通权限 (2026-09-01)
   max_per_scan: 5       # 每轮扫描最多几张图 (防刷屏)
   min_level: L1         # 所有级别都出图 (L3 > L2 > L1 优先排序)
+
+# SMC 订单区域监控 (FVG/OB) — 只描述价格走到区域的行为, 不预测方向
+smc:
+  enabled: true
+  timeframes: ["1h", "4h", "日线"]   # 检测周期 (5m 扫描节奏不变)
+  approach_atr: 0.5                  # L1 接近阈值 (ATR)
+  max_show: 6                        # 每周期展示/画图区域上限
+  # max_age_bars: 0                  # 0=按周期默认 (1h 240 / 4h 120 / 日线 60)
+  fvg:
+    min_gap_atr: 0.25                # 最小缺口 (ATR)
+    max_gap_atr: 3.0                 # 过滤异常巨大缺口
+    min_body_atr: 0.35               # 位移 bar 实体下限
+    require_body_dir: true           # 位移 bar 方向须与缺口一致
+    max_zones: 40
+  ob:
+    pivot_k: 2                       # swing 确认左右根数
+    lookback: 12                     # 突破前回找反向 K 线范围
+    min_disp_atr: 0.8                # 突破段最小位移
+    min_width_atr: 0.15
+    max_zone_atr: 3.0
+    max_swing_age: 120               # 被突破 swing 的最大年龄
+    use_body: false                  # false=整根 K 线 high-low; true=实体
+    max_zones: 40
+
 watchlist:
 - BTC/USDT:USDT
 - ETH/USDT:USDT

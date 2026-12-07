@@ -27,9 +27,12 @@ live_trader（`--mode paper` 默认；`okx` 模式会真实下单）：
 - 研究引擎：`python3 -m pytest research/tests -q`（132 tests；依赖 `data/backtest.db` 的真实数据测试在缺库时 skip）
 - 研究级脚本门禁：`python3 research/check_study.py research/studies/<script>.py`
 - live_trader：`python3 -m pytest live_trader/tests/test_rules_signal.py -q`；其余是脚本：`python3 live_trader/tests/test_replay_e2e.py` / `python3 live_trader/tests/test_bb60_alignment.py` / `python3 live_trader/tests/test_bbml_signal_alignment.py`（后两者需 `data/backtest.db`，bbml 对拍还需本地 `bb_ml_reversion/`）
+- 监控 SMC：`python3 -m pytest tests/test_smc.py -q`（FVG/OB 因果检测、状态、事件去重）
 
 ## 监控系统（main.py）
 - 每 5 分钟对齐已收盘 5m bar：`indicators.compute` → `relative_strength` → `signals` → `main.py _enrich_alert`（富化）→ `market_state.scene_of` → `chart.py` 出图 → 飞书。
+- 实际主循环走 `do_scan`：`key_levels` 关键位 + `early_warning.compose`（L1/L2/L3）+ `market_structure` 道氏状态 → 文本/图表；`signals.py` 的 `SIGNALS` 当前不在主循环内。
+- SMC 订单区域（FVG/OB）：`smc.py`（因果检测 + 触碰/拒绝/穿透状态）→ `do_scan` 追加预警 → `chart.py` 区域矩形。定义与配置见 `docs/SMC_MONITORING.md`，开关在 `config.yaml` 的 `smc` 段。描述性监控，不作方向/edge 结论。
 - 加信号：在 `signals.py` 写 `_check_*` 并在 `SIGNALS` 注册；富化标记集中在 `_enrich_alert`。
 - `config.yaml` 管自选/指标参数/持仓监控（`position.enabled` 默认 false，需 OKX API key）。
 - 美股代币仅美盘 UTC 13:30-21:00 推送，金属/币 24h；显示时间为北京时间。

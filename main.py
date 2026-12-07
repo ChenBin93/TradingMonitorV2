@@ -20,9 +20,13 @@ from support_resistance import find_swing_levels, find_recent_extremes, get_near
 from volume_profile import compute_volume_profile, get_nearest_nodes
 from market_state import compute_market_state, scene_of, SCENE_WR, SCENE_BOOST
 from relative_strength import compute_rs
+from smc import analyze as smc_analyze
 import market_structure
 
 BJ_TZ = timezone(timedelta(hours=8))
+
+# SMC 事件去重: 1h/4h/日线一根 bar 只推一次 (扫描每 5m 触发, 避免同 bar 重复)
+_SMC_LAST_BAR: dict[tuple[str, str], object] = {}
 
 
 def _bj_now() -> datetime:
@@ -701,6 +705,24 @@ def _send_warning_chart(cache: KlineCache, sym: str,
         info["dist4h"] = _dist_str(dists.get("4h"))
         info["dist1h"] = _dist_str(dists.get("1h"))
 
+        # ── SMC 最近区域 (FVG/OB) — 仅展示距离最近的一条/周期 ──
+        smc_item = (item or {}).get("smc") or {}
+        smc_parts = []
+        for ztf, zname in (("日线", "D"), ("4h", "4H"), ("1h", "1H")):
+            zl = (smc_item.get(ztf) or {}).get("zones") or []
+            active = [z for z in zl
+                      if z.get("status") in ("fresh", "touched")]
+            cand = active or zl
+            if not cand:
+                continue
+            n0 = cand[0]
+            dist = float(n0.get("dist_atr") or 0)
+            dist_s = "区内" if dist <= 0.01 else f"{dist:.2f}ATR"
+            st = {"fresh": "新", "touched": "触"}.get(n0.get("status"), "")
+            smc_parts.append(f"{zname} {n0.get('label', '')} {dist_s}{st}")
+        if smc_parts:
+            info["smc"] = " | ".join(smc_parts)
+
         # ── 机会分 (来自 do_scan 计算) ──
         sc = (item or {}).get("score") or {}
         if sc.get("score"):
@@ -792,6 +814,42 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                     dow_marks[mk_tf] = mks
 
         # 关键位标注: 本周期位 + 最近大周期位 (虚线)
+        # ── SMC 区域坐标 (绝对 bar 索引 → 面板尾部 x 坐标) ──
+        zones_chart = {}
+        try:
+            from smc import analyze as _smc_analyze
+            smc_cfg = (config or {}).get("smc", {})
+            n_show = 48
+            for ztf, zdf in (("1d", df1d_raw), ("4h", df4_raw),
+                             ("1h", d), ("15m", df15_raw)):
+                if zdf is None or len(zdf) < 30:
+                    continue
+                zout = _smc_analyze(zdf, cfg=smc_cfg, tf=ztf,
+                                    price=price_now,
+                                    with_events=False)["zones"]
+                off = max(0, len(zdf) - n_show)
+                lo = float(zdf["low"].tail(n_show).min())
+                hi = float(zdf["high"].tail(n_show).max())
+                lst = []
+                for z in zout:
+                    # 只画面板可见价格区间内的区域 (避免文字/矩形飘到面板外)
+                    if float(z["bottom"]) > hi or float(z["top"]) < lo:
+                        continue
+                    x0 = max(0, int(z["created_at"]) - off)
+                    if x0 >= n_show:
+                        continue
+                    if z.get("status") in ("fresh", "touched"):
+                        x1 = n_show - 1
+                    else:
+                        end = z.get("end_at")
+                        x1 = (int(end) - off) if end is not None else n_show - 1
+                    x1 = max(x0, min(n_show - 1, x1))
+                    lst.append({**z, "x0": x0, "x1": x1})
+                if lst:
+                    zones_chart[ztf] = lst
+        except Exception as e:
+            logger.debug(f"SMC chart {sym}: {e}")
+
         path = make_chart(d, sym, tf, levels=levels,
                           alerts=alerts, bb=bb, ma60=ma60, info=info,
                           df_1d=df1d_raw, levels_1d_chart=levels_1d_chart,
@@ -801,7 +859,7 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                           df_4h=df4_raw, levels_4h_chart=levels_4h_chart,
                           extra_4h=extra_4h,
                           extra_1h=extra_1h,
-                          dow_marks=dow_marks)
+                          dow_marks=dow_marks, zones=zones_chart)
         if path:
             return sym, path
     except Exception as e:
@@ -955,6 +1013,9 @@ def do_scan(
     import market_structure as ms_mod
 
     warnings: dict[str, dict] = {}
+    smc_cfg = config.get("smc", {}) or {}
+    smc_on = bool(smc_cfg.get("enabled", True))
+    smc_tfs = set(smc_cfg.get("timeframes", ["1h", "4h", "日线"]))
 
     def _clean_df(df):
         """防御: 时间戳排序 + 去重 (KlineCache 曾有乱序/重复污染) — 返回 (df, dup_count, last_ts)"""
@@ -975,6 +1036,7 @@ def do_scan(
             df_4h = cache.get_df(sym, "4h")
             tfs: dict[str, dict] = {}
             diag: dict[str, str] = {}
+            dow4h = ms_mod.compute_dow_info(df_4h)
             for tf, df in (("1h", df_1h), ("4h", df_4h)):
                 df, dup, last_ts = _clean_df(df)
                 if df is None or len(df) < 60:
@@ -992,6 +1054,7 @@ def do_scan(
                 tfs[tf] = {
                     "price": price,
                     "atr": atr_now,
+                    "last_ts": last_ts,
                     "rel": rel,
                     "touches": recent_touches(levels, df["high"].values,
                                               df["low"].values, n - 1),
@@ -1001,6 +1064,15 @@ def do_scan(
                     "squeeze": bool(squeeze(bbw)),
                     "vol_start": bool(vol_start(atr)),
                 }
+                if smc_on and tf in smc_tfs:
+                    try:
+                        si = smc_analyze(
+                            df, cfg=smc_cfg, tf=tf, price=price, rel=rel,
+                            dow_dir=dow4h.get("seg_dir"))
+                        if si["zones"]:
+                            tfs[tf]["smc"] = si
+                    except Exception as e:
+                        logger.debug(f"smc {sym} {tf}: {e}")
                 diag[tf] = (f"p{price:.5g} bb({float(ma[-1]):.5g},{float(up[-1]):.5g},"
                             f"{float(lo_[-1]):.5g}) len{len(df)} dup{dup} "
                             f"last{str(last_ts)[:19]}")
@@ -1016,6 +1088,7 @@ def do_scan(
                         tfs["日线"] = {
                             "price": dprice,
                             "atr": datr_now,
+                            "last_ts": daily.index[-1],
                             "rel": level_relation(dprice, detect_levels(daily, datr),
                                                    datr_now, dn - 1),
                             "touches": [],
@@ -1025,12 +1098,42 @@ def do_scan(
                             "squeeze": False,
                             "vol_start": False,
                         }
+                        if smc_on and "日线" in smc_tfs:
+                            try:
+                                si = smc_analyze(
+                                    daily, cfg=smc_cfg, tf="日线", price=dprice,
+                                    rel=tfs["日线"].get("rel"),
+                                    dow_dir=dow4h.get("daily_dir"))
+                                if si["zones"]:
+                                    tfs["日线"]["smc"] = si
+                            except Exception as e:
+                                logger.debug(f"smc {sym} 日线: {e}")
                 except Exception:
                     pass
             if not tfs:
                 continue
-            dow4h = ms_mod.compute_dow_info(df_4h)
             warns = compose_warns(sym, tfs)
+            # SMC (FVG/OB) 区域事件 — 只描述价格行为, 不预测方向
+            smc_warns = []
+            for tf, info in tfs.items():
+                si = info.get("smc")
+                if not si:
+                    continue
+                # 同一周期同一根 bar 只推一次 (扫描 5m 一轮, 1h/4h/日线 bar 不变)
+                bar_ts = info.get("last_ts")
+                _key = (sym, tf)
+                if _SMC_LAST_BAR.get(_key) == bar_ts:
+                    continue
+                _SMC_LAST_BAR[_key] = bar_ts
+                for ev in si.get("events") or []:
+                    smc_warns.append({
+                        "level": ev["level"], "type": ev["type"], "tf": tf,
+                        "side": ev.get("side", ""), "price": ev.get("price"),
+                        "desc": ev.get("desc", ""), "src": "smc",
+                        "kind": ev.get("kind", ""),
+                    })
+            if smc_warns:
+                warns = (warns or []) + smc_warns
             if warns:
                 # 推荐标的多周期状态 (仅对预警标的计算 — 性能)
                 dow_h1 = ms_mod.compute_dow_info(df_1h)
@@ -1071,6 +1174,8 @@ def do_scan(
                 item = {"warns": warns, "dow": dow4h,
                         "dow_daily": dow_daily, "dow_h1": dow_h1,
                         "stats": stats, "dists": dists, "cons": cons,
+                        "smc": {tf: info["smc"] for tf, info in tfs.items()
+                                if info.get("smc")},
                         "diag": diag}
                 item["score"] = _opportunity_score(item)
                 warnings[sym] = item
