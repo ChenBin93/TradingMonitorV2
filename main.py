@@ -825,15 +825,18 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                 if zdf is None or len(zdf) < 30:
                     continue
                 zout = _smc_analyze(zdf, cfg=smc_cfg, tf=ztf,
-                                    price=price_now,
+                                    price=float(zdf["close"].iloc[-1]),
                                     with_events=False)["zones"]
                 off = max(0, len(zdf) - n_show)
                 lo = float(zdf["low"].tail(n_show).min())
                 hi = float(zdf["high"].tail(n_show).max())
+                max_dist = float(smc_cfg.get("max_dist_atr", 4.0))
                 lst = []
                 for z in zout:
-                    # 只画面板可见价格区间内的区域 (避免文字/矩形飘到面板外)
+                    # 只画当前价附近的区域 (远区域在日线小面板里是噪音)
                     if float(z["bottom"]) > hi or float(z["top"]) < lo:
+                        continue
+                    if z.get("dist_atr") is not None and z["dist_atr"] > max_dist:
                         continue
                     x0 = max(0, int(z["created_at"]) - off)
                     if x0 >= n_show:

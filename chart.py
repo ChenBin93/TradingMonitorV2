@@ -453,13 +453,13 @@ def make_chart(
             # 状态用"结构"区分 (只靠 alpha 在日线小面板里读不出来):
             #   失效 = 无填充 + 虚线边框; 老区域 = 淡填充 + 细实线; 活跃 = 填充 + 实线
             if dead:
-                face_a, edge_a, lw = 0.0, 0.55, 0.5
+                face_a, edge_a, lw = 0.0, 0.65, 0.9
                 ls = ":" if kind == "FVG" else "--"
             elif age > 20:
-                face_a, edge_a, lw = 0.08, 0.80, 0.7
+                face_a, edge_a, lw = 0.08, 0.85, 1.1
                 ls = ":" if kind == "FVG" else "-"
             else:
-                face_a, edge_a, lw = 0.16, 1.0, 1.0
+                face_a, edge_a, lw = 0.16, 1.0, 1.4
                 ls = ":" if kind == "FVG" else "-"
             if to_rgba is not None:
                 face, edge = to_rgba(col, face_a), to_rgba(col, edge_a)
@@ -472,7 +472,9 @@ def make_chart(
             # 失效区域只留轮廓; 活跃区域最多标 3 个, 做纵向防碰撞
             if dead or n_label >= 3:
                 continue
-            ly = min(max(top, y0 + 0.02 * yspan), y1 - 0.02 * yspan)
+            # 标签放在区域中位 (与标签里的中位价对齐), 并夹在可见范围内
+            ly = min(max((top + bottom) / 2.0, y0 + 0.02 * yspan),
+                     y1 - 0.02 * yspan)
             if any(abs(ly - py) < 0.05 * yspan for py in placed):
                 continue
             placed.append(ly)
