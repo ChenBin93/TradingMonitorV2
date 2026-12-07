@@ -1,0 +1,43 @@
+# live_trader 配置 — 顺趋势均值回归策略 (STRATEGY.md v1.0)
+# paper 模式默认; okx 模式需 live_trader/secrets.yaml
+
+# ── 交易标的 ────────────────────────────────────────────────
+symbol:
+  name: BTC/USDT:USDT        # OKX swap symbol
+  timeframe: 5m              # 5m / 15m
+  bb: 2.0                    # 挂单价 = sma - dir × bb × sigma (2σ)
+
+# ── 策略参数 (与回测口径一致, 修改需重跑回测) ────────────────
+strategy:
+  bb_window: 40              # BB40
+  bb_std: 2.0                # 2σ 触发
+  ma_window: 60              # MA60 方向门控
+  atr_period: 14             # ATR14 (Wilder)
+  atr_min: 0.001             # 5M > 10bp; 15M 建议 0.0025
+  atr_stop: 6.0              # 6 ATR 止损 (2026-08-30: 5→6 降低触发率)
+  regress_sigma: 0.5         # |dev| < 0.5σ 回归中轨出场
+  timeout_bars: 60           # 60 根超时
+
+# ── 风控 (STRATEGY.md §3.3/§4) ──────────────────────────────
+risk:
+  equity: 100.0              # paper 初始权益 (okx 模式用真实余额)
+  leverage: 3.0              # 建议 BTC 3-5x
+  risk_per_trade_pct: 0.01   # 单笔风险预算 (占权益比例)
+  max_daily_loss_pct: 0.05   # 日最大亏损 5% 熔断
+  max_consecutive_losses: 4  # 连亏 4 笔暂停
+  max_open_positions: 1      # 单仓位
+  min_equity: 50.0           # 权益下限
+  cooldown_after_loss: 3600.0  # 止损后冷却 1 小时
+
+# ── 执行 ────────────────────────────────────────────────────
+paper:
+  initial_equity: 100.0      # paper 起始权益
+  fee_rate: 0.0004           # maker 4bp 往返 (每边 2bp)
+
+okx:
+  sandbox: false             # true = 测试网 (demo trading)
+
+# ── 状态/监控 ───────────────────────────────────────────────
+state_dir: live_trader/state
+health:
+  port: 8090
