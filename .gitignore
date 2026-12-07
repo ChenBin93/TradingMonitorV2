@@ -25,6 +25,8 @@ bb_ml_reversion/
 # 运行态 / 本地工具
 live_trader/state*/
 .commandcode/
+logs/
+tests/.pytest_cache/
 
 # TS 残留 (仓库无 .ts 源文件, 非构建系统)
 dist/
