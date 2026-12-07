@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""BBML Reversion 策略 — paper 模拟盘 (run_signals 信号跟随)
+"""BBML v1.0 实盘跟随 — 自包含信号引擎 (live_trader/bbml_signal.py)
 
-方案: 每根新 5M bar, 用累积历史 (窗口 ~1500 根 ≈ 5天) 调
-strategy_bb_ml.run_signals() 重算期望持仓状态, 对比上一根的状态:
-  状态 0→±1: 开仓 (entry = 状态变化那根 5M 的 close, 与回测口径一致)
-  状态 ±1→0: 平仓 (exit = 当前 bar close; 出场器/触及中轨由 run_signals 内部判定)
-口径 100% 与回测一致 (复用回测引擎)。
+策略包 bb_ml_reversion/ (第三方) 仅提供冻结模型 json (V1/models_btc.json),
+信号判定全部在 live_trader 自包含实现, 不依赖策略包代码 (其随时更新)。
+
+模式:
+  paper: 本地 PaperBroker (数据也走历史库/回放)
+  okx:   OKX demo (sandbox) 真实下单 + 实时行情轮询
 
 用法:
-  python3 live_trader/main_bbml.py --feed replay --start 2026-05-01   # 回放
-  python3 live_trader/main_bbml.py --feed okx                         # OKX paper
+  python3 live_trader/main_bbml.py --mode paper --feed replay --start 2026-07-01
+  python3 live_trader/main_bbml.py --mode okx          # demo 真实行情+下单
 """
 import argparse
-import json
 import logging
 import os
 import sys
@@ -26,16 +26,16 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from bb_ml_reversion.strategy_bb_ml import BBMLReversion
+from live_trader.bbml_signal import BBMLSignal
 from live_trader.executor import PaperBroker, OkxBroker
 from live_trader.state import TraderState
 from live_trader.monitor import Monitor
-from live_trader.data_feed import ReplayFeed, OkxFeed
+from live_trader.data_feed import ReplayFeed
 
 log = logging.getLogger("trader.bbml")
 
-WIN_BARS = 1200      # 重算窗口 (5M ≈ 4.2 天; demo 行情仅 ~5天历史)
-WARMUP = 300         # 前 300 根只累积不交易
+WARMUP = 300         # 前 300 根只累积不交易 (因果 warmup)
+WIN_CAP = 4000       # history 上限 (5M ≈ 14 天)
 
 
 class BBMLTrader:
@@ -47,16 +47,12 @@ class BBMLTrader:
         self.symbol = symbol["name"]
         self.tf = symbol.get("timeframe", "5m")
         self.state_dir = cfg.get("state_dir", "live_trader/state_bbml")
+        model_path = os.path.join(
+            ROOT, cfg.get("model_path", "bb_ml_reversion/V1/models_btc.json"))
+        self.sig = BBMLSignal.from_json(model_path)
+        log.info("模型加载: %s (v1.0)", model_path)
 
-        with open(os.path.join(ROOT, "bb_ml_reversion", "models_btc.json")) as f:
-            m = json.load(f)
-        self.entry_models = {
-            int(k): (np.array(v["coef"]), float(v["threshold"]))
-            for k, v in m["entry_models"].items()}
-        self.exit_model = np.array(m["exit_model"]["coef"])
-        self.strat = BBMLReversion()
-
-        # Broker: paper (本地模拟) / okx (demo 真实下单)
+        # Broker
         if mode == "okx":
             if not secrets or not secrets.get("okx"):
                 raise SystemExit("okx 模式需要密钥 (live_trader/secrets_bbml.yaml)")
@@ -69,178 +65,131 @@ class BBMLTrader:
         self.state = TraderState(self.state_dir)
         self.monitor = Monitor(cfg.get("health", {}).get("port", 8095), self.status)
 
-        self.history = pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
-        self.hist_1h = pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
-        self.hist_4h = pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
         self.bars_seen = 0
-        self.cur_state = 0       # 期望持仓: 1/-1/0
         self.pnl_bps = []        # 已平仓收益 bp
+        self.trades = []         # 完整交易记录
+        self._last_bar_ts = None
 
-        # 行情源: mode=okx 用 broker; 否则 replay(回放) 或 None
+        # 行情源
         if mode == "okx":
-            # 用 OkxBroker 拉历史热身 (demo 下单同市场行情) + 多周期
+            # 拉历史 warmup (demo 行情源 = 真实行情)
             df = self.broker.get_candles(self.symbol, self.tf, 300)
-            # 分页补足窗口
             pages = [df]
             oldest = df.index[0]
-            while sum(len(p) for p in pages) < WIN_BARS + WARMUP:
-                before = self._older_candles(oldest)
-                if before is None or before.empty:
-                    break
-                pages.append(before)
-                oldest = before.index[0]
-            full = pd.concat(pages).sort_index().tail(WIN_BARS + WARMUP)
-            for ts, r in full.iterrows():
-                self.history.loc[ts] = [float(r.open), float(r.high),
-                                        float(r.low), float(r.close),
-                                        float(r.volume)]
-                self.bars_seen += 1
-            # 1h/4h 历史 (v1.1 趋势特征需要)
-            for tf_name, hist in (("1h", self.hist_1h), ("4h", self.hist_4h)):
+            while sum(len(p) for p in pages) < WARMUP + 500:
                 try:
-                    hdf = self.broker.get_candles(self.symbol, tf_name, 300)
-                    for ts, r in hdf.iterrows():
-                        hist.loc[ts] = [float(r.open), float(r.high),
-                                        float(r.low), float(r.close),
-                                        float(r.volume)]
+                    ohlcv = self.broker.ex.fetch_ohlcv(
+                        self.symbol, timeframe=self.tf, limit=300,
+                        params={"after": str(int(oldest.value // 1e6))})
+                    if not ohlcv:
+                        break
+                    bdf = pd.DataFrame(ohlcv, columns=["ts", "open", "high",
+                                                       "low", "close", "volume"])
+                    bdf["ts"] = pd.to_datetime(bdf["ts"], unit="ms", utc=True)
+                    before = bdf.set_index("ts")
+                    pages.append(before)
+                    oldest = before.index[0]
                 except Exception as e:
-                    log.warning("拉 %s 历史失败: %s", tf_name, e)
+                    log.warning("分页拉历史失败: %s", e)
+                    break
+            full = pd.concat(pages).sort_index().tail(WARMUP + 500)
+            for ts, r in full.iterrows():
+                self.sig.add_bar({"ts": ts, "open": r.open, "high": r.high,
+                                  "low": r.low, "close": r.close,
+                                  "volume": r.volume})
+                self.bars_seen += 1
+                self._last_bar_ts = ts
             self.feed = None
             self.is_replay = False
-            log.info("OKX demo warmup: 5m=%d 1h=%d 4h=%d",
-                     len(self.history), len(self.hist_1h), len(self.hist_4h))
+            log.info("OKX demo warmup: %d 根 5M", len(self.sig.history))
         elif feed == "replay":
-            # paper 回放模式
             self.feed = ReplayFeed(self.symbol, self.tf, start=start,
-                                   warmup_bars=WIN_BARS + WARMUP)
+                                   warmup_bars=WARMUP)
             self.feed.speed = 999999
             self.is_replay = True
         else:
             self.feed = None
             self.is_replay = False
 
-    def _older_candles(self, before_ts):
-        """拉 before_ts 之前的 K 线 (分页补历史)"""
-        try:
-            ohlcv = self.broker.ex.fetch_ohlcv(
-                self.symbol, timeframe=self.tf, limit=300,
-                params={"after": str(int(before_ts.value // 1e6))})
-            if not ohlcv:
-                return None
-            df = pd.DataFrame(ohlcv, columns=["ts", "open", "high", "low",
-                                              "close", "volume"])
-            df["ts"] = pd.to_datetime(df["ts"], unit="ms", utc=True)
-            return df.set_index("ts")
-        except Exception as e:
-            log.warning("分页拉历史失败: %s", e)
-            return None
-
-    def _refresh_multitf(self, now_ts):
-        """增量刷新 1h/4h 历史 (v1.1 趋势特征) — 从 broker 拉最新追加"""
-        for tf_name, hist in (("1h", self.hist_1h), ("4h", self.hist_4h)):
-            try:
-                df = self.broker.get_candles(self.symbol, tf_name, 300)
-                last_ts = hist.index[-1] if len(hist) else None
-                new = df[df.index > last_ts] if last_ts is not None else df
-                for ts, r in new.iterrows():
-                    hist.loc[ts] = [float(r.open), float(r.high),
-                                    float(r.low), float(r.close),
-                                    float(r.volume)]
-                if len(hist) > 500:
-                    # 保留足够 (4h 需覆盖 5m 窗口 ~5天=30根4h; 留 300 冗余)
-                    hist.drop(hist.index[:-300], inplace=True)
-            except Exception as e:
-                log.debug("刷新 %s 失败: %s", tf_name, e)
-
-    def fetch_candles(self):
-        if self.feed is not None:
-            bar = self.feed.next_bar()
-            if bar is None:
-                raise StopIteration("回放结束")
-            return bar
-        raise NotImplementedError("需要 --feed (replay/okx) 或 okx 模式")
-
     # ── 每根 5M 收盘 ────────────────────────────────────────
     def on_bar(self, bar: dict):
         ts = bar.get("timestamp", bar.get("ts"))
-        if not isinstance(ts, pd.Timestamp):
-            ts = pd.Timestamp(ts)
+        ts = pd.Timestamp(ts)
         if ts.tzinfo is None:
             ts = ts.tz_localize("UTC")
-        self.history.loc[ts] = [float(bar["open"]), float(bar["high"]),
-                                float(bar["low"]), float(bar["close"]),
-                                float(bar.get("volume", 0.0))]
-        self.history = self.history.sort_index().tail(WIN_BARS + WARMUP)
         self.bars_seen += 1
-        if self.mode == "okx":
-            self._refresh_multitf(ts)  # 增量刷新 1h/4h
-        if self.bars_seen < WARMUP or len(self.history) < WIN_BARS:
+        # 丢弃重复 bar
+        if self._last_bar_ts is not None and ts <= self._last_bar_ts:
             return
-        window = self.history.tail(WIN_BARS)
-        sig = self.strat.run_signals(
-            window, df_1h=self.hist_1h, df_4h=self.hist_4h,
-            entry_models=self.entry_models, exit_model=self.exit_model)
-        target = int(sig.iloc[-1]) if len(sig) else 0
-        self._apply_state(target, window, ts)
-
-    def _apply_state(self, target: int, window, now_ts):
-        """状态变化 → 交易动作 (paper: 本地模拟; okx: demo 市价单)"""
-        okx = self.mode == "okx"
-        cur = self.cur_state
+        self._last_bar_ts = ts
+        if self.bars_seen <= WARMUP or len(self.sig.history) < 260:
+            self.sig.add_bar(bar)
+            return
+        act = self.sig.on_bar(bar)
+        # 同步 broker 实际持仓 (可能因重启/撤单与策略状态不一致)
         pos = self.broker.get_position(self.symbol)
-        if target == cur and pos is not None:
+        if pos is not None and self.sig.pos is None:
+            # broker 有仓但策略无: 查询成交信息恢复 (或按当前信号反向)
+            log.warning("broker 有仓但策略无状态: %s", pos)
+        if act["action"] == "open":
+            self._do_open(act)
+        elif act["action"] == "close":
+            self._do_close(act)
+        elif act["action"] == "hold" and pos is not None:
+            # 策略持仓中 — 引擎已自行推进 bars_held (无需动作)
+            pass
+
+    def _do_open(self, act: dict):
+        pos = self.broker.get_position(self.symbol)
+        if pos is not None:
+            log.warning("已有持仓 %s, 忽略开仓信号", pos.get("side"))
+            # 状态重同步: 若引擎新开但 broker 已有仓, 以 broker 为准
             return
-        # 目标与当前不一致
-        if target != 0 and pos is None:
-            # 开仓 (市价)
-            side = "buy" if target == 1 else "sell"
-            qty = self._position_size(float(window["close"].iloc[-1]))
-            if okx:
-                pos = self.broker.open_market(
-                    self.symbol, side, qty,
-                    {"side": "long" if target == 1 else "short", "state": target})
-                px = pos.get("entry_price", float(window["close"].iloc[-1]))
-            else:
-                px = float(window["close"].iloc[-1])
-                pos = self.broker.open_position(self.symbol, side, px, qty,
-                                                {"side": "long" if target == 1 else "short",
-                                                 "state": target})
-            self.state.set_position(pos)
-            log.info("开仓 %s %s @ %.4f qty=%.4f", self.symbol,
-                     "long" if target == 1 else "short", px, qty)
-            self.cur_state = target
-        elif target == 0 and pos is not None:
-            # 平仓 (市价)
-            qty = pos.get("qty", 0)
-            if okx and qty > 0:
-                rec = self.broker.close_market(self.symbol, qty, {"reason": "signal_exit"})
-                px = rec.get("exit_price", float(window["close"].iloc[-1])) if rec else None
-            else:
-                px = float(window["close"].iloc[-1])
-                rec = self.broker.close_position(self.symbol, px, "signal_exit")
-            spos = self.state.position or {}
-            entry_px = spos.get("entry_price") or 0
-            pside = spos.get("side") or (rec or {}).get("side")
-            if rec and entry_px and px:
-                side = 1 if pside == "long" else -1
-                bp = side * (np.log(px / entry_px) * 1e4) - 4
-                self.pnl_bps.append(bp)
-                log.info("平仓 %s @ %.4f bp=%.1f", self.symbol, px, bp)
-            self.state.clear_position()
-            self.cur_state = 0
-        elif target != 0 and pos is not None and target != cur:
-            # 反向 → 平仓
-            qty = pos.get("qty", 0)
-            if okx and qty > 0:
-                rec = self.broker.close_market(self.symbol, qty, {"reason": "signal_reverse"})
-                px = rec.get("exit_price", float(window["close"].iloc[-1])) if rec else None
-            else:
-                px = float(window["close"].iloc[-1])
-                rec = self.broker.close_position(self.symbol, px, "signal_reverse")
-            self.state.clear_position()
-            self.cur_state = 0
-            log.info("反向平仓 %s @ %.4f", self.symbol,
-                     px if px else float(window["close"].iloc[-1]))
+        price = act["price"]
+        qty = self._position_size(price)
+        side = "buy" if act["side"] == "long" else "sell"
+        if self.mode == "okx":
+            r = self.broker.open_market(self.symbol, side, qty,
+                                        {"side": act["side"], "state": 1})
+            px = r.get("entry_price") or price
+        else:
+            r = self.broker.open_position(self.symbol, side, price, qty,
+                                          {"side": act["side"]})
+            px = price
+        self.state.set_position(r)
+        log.info("开仓 %s %s @ %.4f qty=%.6f (signal @%.4f)",
+                 self.symbol, act["side"], px, qty, price)
+        self.trades.append({"entry_ts": act.get("bar_ts"), "side": act["side"],
+                            "entry_price": px, "sig_price": price})
+
+    def _do_close(self, act: dict):
+        pos = self.broker.get_position(self.symbol)
+        if pos is None:
+            log.warning("无持仓却收到平仓信号 (%s), 忽略", act["reason"])
+            return
+        qty = pos.get("qty", 0.0)
+        px = None
+        rec = None
+        if self.mode == "okx" and qty > 0:
+            rec = self.broker.close_market(self.symbol, qty,
+                                           {"reason": act["reason"]})
+            px = rec.get("exit_price") if rec else None
+        else:
+            px = act["price"]
+            rec = self.broker.close_position(self.symbol, px, act["reason"])
+        entry_px = pos.get("entry_price") or 0
+        if rec and entry_px and px:
+            side = 1 if pos.get("side") == "long" else -1
+            bp = side * (np.log(px / entry_px) * 1e4) - 4
+            self.pnl_bps.append(bp)
+            log.info("平仓 %s %s @ %.4f (sig %.4f) reason=%s bp=%.1f",
+                     self.symbol, pos.get("side"), px, act["price"],
+                     act["reason"], bp)
+            if self.trades:
+                self.trades[-1].update({"exit_ts": act.get("bar_ts"),
+                                        "exit_price": px, "reason": act["reason"],
+                                        "bp": bp})
+        self.state.clear_position()
 
     def _position_size(self, price: float) -> float:
         eq = self.broker.get_equity()
@@ -248,11 +197,16 @@ class BBMLTrader:
         return max(notional / price, 1e-8)
 
     def status(self) -> dict:
+        pos = None
+        try:
+            pos = self.broker.get_position(self.symbol)
+        except Exception:
+            pass
         return {
             "symbol": self.symbol,
             "equity": round(self.broker.get_equity(), 4),
-            "position": self.broker.get_position(self.symbol),
-            "state": self.cur_state,
+            "position": pos,
+            "strategy_pos": self.sig.pos,
             "bars_seen": self.bars_seen,
             "closed": len(self.pnl_bps),
             "avg_bp": round(sum(self.pnl_bps) / len(self.pnl_bps), 2) if self.pnl_bps else 0,
@@ -260,39 +214,36 @@ class BBMLTrader:
 
     def run(self, duration_sec: float = 0):
         self.monitor.start()
-        log.info("BBML 启动 (signal跟随): %s mode=%s", self.symbol, self.mode)
+        log.info("BBML 启动 (v1.0 自包含信号): %s mode=%s", self.symbol, self.mode)
         start = time.time()
-        replay = self.is_replay
-        last_ts = self.history.index[-1] if len(self.history) else None
         while True:
             if duration_sec and time.time() - start > duration_sec:
                 break
             try:
-                if replay:
-                    bar = self.fetch_candles()
+                if self.is_replay:
+                    bar = self.feed.next_bar()
+                    if bar is None:
+                        log.info("回放结束")
+                        break
                     self.on_bar(bar)
                 elif self.mode == "okx":
-                    # 轮询: 拉最新行情, diff 新 bar
                     df = self.broker.get_candles(self.symbol, self.tf, 300)
+                    last_ts = self._last_bar_ts
                     new = df[df.index > last_ts] if last_ts is not None else df
                     for ts, r in new.iterrows():
                         self.on_bar({"ts": ts, "open": r.open, "high": r.high,
                                      "low": r.low, "close": r.close,
                                      "volume": r.volume})
-                        last_ts = ts
-                    if len(new):
-                        log.debug("新 bar %d 根", len(new))
                     time.sleep(2)
                 else:
-                    raise NotImplementedError("未知模式")
+                    raise NotImplementedError("paper 模式需 --feed replay")
             except StopIteration:
-                log.info("回放结束")
+                break
+            except KeyboardInterrupt:
                 break
             except Exception as e:
                 log.exception("循环异常: %s", e)
                 break
-            if replay:
-                continue
         if self.pnl_bps:
             log.info("=== 完成: %d 笔, 平均 %.2fbp/笔, 胜率 %.1f%% ===",
                      len(self.pnl_bps), sum(self.pnl_bps) / len(self.pnl_bps),
@@ -302,12 +253,11 @@ class BBMLTrader:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", default="paper", choices=["paper", "okx"],
-                    help="paper=本地模拟; okx=OKX demo 真实下单")
+    ap.add_argument("--mode", default="paper", choices=["paper", "okx"])
     ap.add_argument("--config", default="live_trader/config_bbml.yaml")
     ap.add_argument("--secrets", default="live_trader/secrets_bbml.yaml")
     ap.add_argument("--feed", default="replay", help="仅 paper 模式用")
-    ap.add_argument("--start", default="2026-05-01")
+    ap.add_argument("--start", default="2026-07-01")
     ap.add_argument("--duration", type=float, default=0)
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO,
@@ -315,7 +265,8 @@ def main():
     cfg = yaml.safe_load(open(args.config))
     secrets = None
     if args.mode == "okx":
-        secrets = yaml.safe_load(open(args.secrets)) if os.path.exists(args.secrets) else {}
+        secrets = (yaml.safe_load(open(args.secrets))
+                   if os.path.exists(args.secrets) else {})
     t = BBMLTrader(cfg, mode=args.mode, feed=args.feed, start=args.start,
                    secrets=secrets)
     t.run(args.duration)
