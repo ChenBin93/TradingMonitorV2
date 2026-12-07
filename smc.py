@@ -400,7 +400,7 @@ def _distance(zone: Zone, price: float):
 
 
 # ── 事件 (当前 bar) ─────────────────────────────────────────
-def _events(zones, df, atr, price, approach_atr, rel=None, dow_dir=None):
+def _events(zones, df, atr, price, approach_atr, rel=None, dow_dir=None, vp=None):
     n = len(df)
     prev = float(df["close"].values[-2]) if n >= 2 else price
     a = float(atr[-1]) if np.isfinite(atr[-1]) and atr[-1] > 0 else 1.0
@@ -424,6 +424,24 @@ def _events(zones, df, atr, price, approach_atr, rel=None, dow_dir=None):
             tags.append("顺4H" if aligned else "逆4H")
         if z.age <= 3:
             tags.append("新")
+        # 与成交量分布节点重合 (HVN=吸筹/派发, LVN=真空)
+        if vp:
+            for node in vp.get("hvns") or []:
+                _t, _b = node.get("top"), node.get("bottom")
+                if _t is None or _b is None:
+                    continue
+                inter = min(z.top, _t) - max(z.bottom, _b)
+                if inter > 0 and inter / max(z.width, 1e-12) >= 0.3:
+                    tags.append("叠HVN")
+                    break
+            for node in vp.get("lvns") or []:
+                _t, _b = node.get("top"), node.get("bottom")
+                if _t is None or _b is None:
+                    continue
+                inter = min(z.top, _t) - max(z.bottom, _b)
+                if inter > 0 and inter / max(z.width, 1e-12) >= 0.5:
+                    tags.append("LVN")
+                    break
 
         tag_s = ("·" + "·".join(tags)) if tags else ""
         if z.break_at == n - 1:
@@ -467,7 +485,7 @@ def _events(zones, df, atr, price, approach_atr, rel=None, dow_dir=None):
 
 # ── 对外入口 ─────────────────────────────────────────────────
 def analyze(df, cfg=None, tf="1h", price=None, rel=None,
-            dow_dir=None, with_events=True):
+            dow_dir=None, with_events=True, vp=None):
     """某周期 SMC 区域 + 当前 bar 事件
 
     df: 已收盘 K 线 (timestamp 列可选)
@@ -508,7 +526,7 @@ def analyze(df, cfg=None, tf="1h", price=None, rel=None,
     show = show[:max_show]
     events = _events(zones, df, atr, px,
                      float(cfg.get("approach_atr", 0.5)),
-                     rel=rel, dow_dir=dow_dir) if with_events else []
+                     rel=rel, dow_dir=dow_dir, vp=vp) if with_events else []
     nearest = []
     for side in ("bullish", "bearish"):
         cand = [z for z in show if z.side == side]

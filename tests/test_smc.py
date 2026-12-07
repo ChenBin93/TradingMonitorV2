@@ -209,6 +209,17 @@ def test_approach_event_only_on_crossing():
     assert ev2 == []
 
 
+def test_smc_vp_confluence_tag():
+    df = pd.concat([_fvg_df(), mk([[105, 105.5, 102.5, 103.0]])],
+                   ignore_index=True)
+    prof = {"hvns": [{"price": 102.2, "top": 103.0, "bottom": 101.5,
+                      "volume_pct": 0.2}],
+            "lvns": [], "poc": 102.0, "bin_size": 0.5}
+    ev = [e for e in smc.analyze(df, tf="1h", vp=prof)["events"]
+          if e["kind"] == "FVG"]
+    assert len(ev) == 1 and "叠HVN" in ev[0]["desc"]
+
+
 def test_analyze_shape_and_dedupe():
     df = _fvg_df()
     out = smc.analyze(df, tf="1h")

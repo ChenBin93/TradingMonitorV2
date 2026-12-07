@@ -17,7 +17,7 @@ from notify import Feishu
 from chart import make_chart
 from utils import setup_logging, start_health_server, fmt_price
 from support_resistance import find_swing_levels, find_recent_extremes, get_nearest_levels
-from volume_profile import compute_volume_profile, get_nearest_nodes
+from volume_profile import compute_volume_profile, get_nearest_nodes, vp_events
 from market_state import compute_market_state, scene_of, SCENE_WR, SCENE_BOOST
 from relative_strength import compute_rs
 from smc import analyze as smc_analyze
@@ -27,6 +27,8 @@ BJ_TZ = timezone(timedelta(hours=8))
 
 # SMC 事件去重: 1h/4h/日线一根 bar 只推一次 (扫描每 5m 触发, 避免同 bar 重复)
 _SMC_LAST_BAR: dict[tuple[str, str], object] = {}
+# VP (HVN/LVN/POC) 事件独立去重
+_VP_LAST_BAR: dict[tuple[str, str], object] = {}
 
 
 def _bj_now() -> datetime:
@@ -853,6 +855,30 @@ def _send_warning_chart(cache: KlineCache, sym: str,
         except Exception as e:
             logger.debug(f"SMC chart {sym}: {e}")
 
+        # ── 成交量分布 (HVN/LVN/POC) ──
+        vp_chart = {}
+        try:
+            vp_cfg = (config or {}).get("volume_profile", {})
+            vp_item = (item or {}).get("vp") or {}
+            for ztf, zdf, vkey in (("1d", df1d_raw, "日线"),
+                                   ("4h", df4_raw, "4h"),
+                                   ("1h", d, "1h"),
+                                   ("15m", df15_raw, "15m")):
+                if zdf is None or len(zdf) < 20:
+                    continue
+                prof = vp_item.get(vkey)
+                if prof is None:
+                    prof = compute_volume_profile(
+                        zdf,
+                        lookback=int(vp_cfg.get("lookback", 200)),
+                        n_bins=int(vp_cfg.get("bins", 40)),
+                        hvn_pct=float(vp_cfg.get("hvn_pct", 70)),
+                        lvn_pct=float(vp_cfg.get("lvn_pct", 30)))
+                if prof:
+                    vp_chart[ztf] = prof
+        except Exception as e:
+            logger.debug(f"VP chart {sym}: {e}")
+
         path = make_chart(d, sym, tf, levels=levels,
                           alerts=alerts, bb=bb, ma60=ma60, info=info,
                           df_1d=df1d_raw, levels_1d_chart=levels_1d_chart,
@@ -862,7 +888,8 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                           df_4h=df4_raw, levels_4h_chart=levels_4h_chart,
                           extra_4h=extra_4h,
                           extra_1h=extra_1h,
-                          dow_marks=dow_marks, zones=zones_chart)
+                          dow_marks=dow_marks, zones=zones_chart,
+                          vp=vp_chart)
         if path:
             return sym, path
     except Exception as e:
@@ -1019,6 +1046,9 @@ def do_scan(
     smc_cfg = config.get("smc", {}) or {}
     smc_on = bool(smc_cfg.get("enabled", True))
     smc_tfs = set(smc_cfg.get("timeframes", ["1h", "4h", "日线"]))
+    vp_cfg = config.get("volume_profile", {}) or {}
+    vp_on = bool(vp_cfg.get("enabled", True))
+    vp_tfs = set(vp_cfg.get("timeframes", ["1h", "4h", "日线"]))
 
     def _clean_df(df):
         """防御: 时间戳排序 + 去重 (KlineCache 曾有乱序/重复污染) — 返回 (df, dup_count, last_ts)"""
@@ -1054,8 +1084,10 @@ def do_scan(
                 vstate = vol_state(z)
                 bbw = np.abs(up - lo_) / np.maximum(np.abs(ma), 1e-9)
                 rel = level_relation(price, levels, atr_now, n - 1)
+                prev_close = float(df["close"].values[-2]) if n >= 2 else price
                 tfs[tf] = {
                     "price": price,
+                    "prev_close": prev_close,
                     "atr": atr_now,
                     "last_ts": last_ts,
                     "rel": rel,
@@ -1067,11 +1099,24 @@ def do_scan(
                     "squeeze": bool(squeeze(bbw)),
                     "vol_start": bool(vol_start(atr)),
                 }
+                vpt = None
+                if vp_on and tf in vp_tfs:
+                    try:
+                        vpt = compute_volume_profile(
+                            df,
+                            lookback=int(vp_cfg.get("lookback", 200)),
+                            n_bins=int(vp_cfg.get("bins", 40)),
+                            hvn_pct=float(vp_cfg.get("hvn_pct", 70)),
+                            lvn_pct=float(vp_cfg.get("lvn_pct", 30)))
+                        if vpt:
+                            tfs[tf]["vp"] = vpt
+                    except Exception as e:
+                        logger.debug(f"vp {sym} {tf}: {e}")
                 if smc_on and tf in smc_tfs:
                     try:
                         si = smc_analyze(
                             df, cfg=smc_cfg, tf=tf, price=price, rel=rel,
-                            dow_dir=dow4h.get("seg_dir"))
+                            dow_dir=dow4h.get("seg_dir"), vp=vpt)
                         if si["zones"]:
                             tfs[tf]["smc"] = si
                     except Exception as e:
@@ -1090,6 +1135,8 @@ def do_scan(
                         _dma, _dup, _dlo = bollinger_bands(daily)
                         tfs["日线"] = {
                             "price": dprice,
+                            "prev_close": (float(daily["close"].iloc[-2])
+                                           if len(daily) >= 2 else dprice),
                             "atr": datr_now,
                             "last_ts": daily.index[-1],
                             "rel": level_relation(dprice, detect_levels(daily, datr),
@@ -1101,12 +1148,25 @@ def do_scan(
                             "squeeze": False,
                             "vol_start": False,
                         }
+                        vpt = None
+                        if vp_on and "日线" in vp_tfs:
+                            try:
+                                vpt = compute_volume_profile(
+                                    daily,
+                                    lookback=int(vp_cfg.get("lookback", 200)),
+                                    n_bins=int(vp_cfg.get("bins", 40)),
+                                    hvn_pct=float(vp_cfg.get("hvn_pct", 70)),
+                                    lvn_pct=float(vp_cfg.get("lvn_pct", 30)))
+                                if vpt:
+                                    tfs["日线"]["vp"] = vpt
+                            except Exception as e:
+                                logger.debug(f"vp {sym} 日线: {e}")
                         if smc_on and "日线" in smc_tfs:
                             try:
                                 si = smc_analyze(
                                     daily, cfg=smc_cfg, tf="日线", price=dprice,
                                     rel=tfs["日线"].get("rel"),
-                                    dow_dir=dow4h.get("daily_dir"))
+                                    dow_dir=dow4h.get("daily_dir"), vp=vpt)
                                 if si["zones"]:
                                     tfs["日线"]["smc"] = si
                             except Exception as e:
@@ -1137,6 +1197,28 @@ def do_scan(
                     })
             if smc_warns:
                 warns = (warns or []) + smc_warns
+            # Volume Profile (HVN/LVN/POC) 行为事件
+            vp_warns = []
+            for tf, info in tfs.items():
+                vpt = info.get("vp")
+                if not vpt:
+                    continue
+                bar_ts = info.get("last_ts")
+                _key = (sym, tf)
+                if _VP_LAST_BAR.get(_key) == bar_ts:
+                    continue
+                _VP_LAST_BAR[_key] = bar_ts
+                for ev in vp_events(
+                        vpt, price=info["price"], atr=info["atr"],
+                        prev_price=info.get("prev_close"), cfg=vp_cfg):
+                    vp_warns.append({
+                        "level": ev["level"], "type": ev["type"], "tf": tf,
+                        "side": ev.get("side", ""), "price": ev.get("price"),
+                        "desc": ev.get("desc", ""), "src": "vp",
+                        "kind": ev.get("kind", ""),
+                    })
+            if vp_warns:
+                warns = (warns or []) + vp_warns
             if warns:
                 # 推荐标的多周期状态 (仅对预警标的计算 — 性能)
                 dow_h1 = ms_mod.compute_dow_info(df_1h)
@@ -1179,6 +1261,8 @@ def do_scan(
                         "stats": stats, "dists": dists, "cons": cons,
                         "smc": {tf: info["smc"] for tf, info in tfs.items()
                                 if info.get("smc")},
+                        "vp": {tf: info["vp"] for tf, info in tfs.items()
+                               if info.get("vp")},
                         "diag": diag}
                 item["score"] = _opportunity_score(item)
                 warnings[sym] = item

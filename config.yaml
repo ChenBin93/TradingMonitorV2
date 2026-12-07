@@ -95,6 +95,18 @@ smc:
     use_body: false                  # false=整根 K 线 high-low; true=实体
     max_zones: 40
 
+# 成交量分布 (HVN/LVN/POC) — 价格上的成交量聚集/真空
+volume_profile:
+  enabled: true
+  timeframes: ["1h", "4h", "日线"]
+  lookback: 200                      # 每周期回看 bar 数
+  bins: 40
+  hvn_pct: 70                        # 高量 bin 分位
+  lvn_pct: 30                        # 低量 bin 分位
+  approach_atr: 0.5                  # L1 接近阈值
+  max_events: 3                      # 每周期每 bar 最多事件
+  emit_leave: false                  # 是否报“离开HVN/LVN” (默认只报进入/接近)
+
 watchlist:
 - BTC/USDT:USDT
 - ETH/USDT:USDT

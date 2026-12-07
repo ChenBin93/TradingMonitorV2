@@ -26,6 +26,9 @@ C_GRID = "#2a2e37"
 C_BG = "#1e222d"
 C_TEXT = "#d8dce6"
 C_DIM = "#7a8194"     # 次要文字
+C_VP_HVN = "#4c78a8"  # 高成交量节点 (蓝)
+C_VP_LVN = "#b07aa1"  # 低成交量节点 (紫)
+C_VP_POC = "#f2c94c"  # POC (黄)
 
 
 def pick_levels(levels: list[dict], price: float, atr: float,
@@ -199,6 +202,7 @@ def make_chart(
     extra_1h: list | None = None,
     dow_marks: dict | None = None,
     zones: dict | None = None,
+    vp: dict | None = None,
     out_dir: str = "/tmp/charts",
     n_bars: int = 48,
 ) -> str:
@@ -217,6 +221,7 @@ def make_chart(
     levels_15m_chart: 15m 关键位 dict 列表
     dow_marks: 各周期道氏段高低点标记 {"1d": [(idx, price, 'H'/'L'), ...], "4h":..., "1h":..., "15m":...}
     zones: SMC 区域 {"1d"/"4h"/"1h"/"15m": [{top,bottom,x0,x1,kind,side,label,status}]}
+    vp: 成交量分布 {"1d"/"4h"/"1h"/"15m": compute_volume_profile 返回值}
     n_bars: 每面板显示根数 (默认 48)
     """
     import matplotlib
@@ -407,6 +412,65 @@ def make_chart(
                     bbox=dict(boxstyle="round,pad=0.12", facecolor=C_BG,
                               edgecolor=col_e, linewidth=0.3, alpha=0.7))
 
+    # 辅助: 画成交量分布 (HVN/LVN 区间 + POC/VAH/VAL 线)
+    def _draw_vp(ax, prof, price):
+        if not prof:
+            return
+        try:
+            y0, y1 = ax.get_ylim()
+            x0, x1 = ax.get_xlim()
+        except Exception:
+            return
+
+        def _px(p):
+            ap = abs(p)
+            if ap >= 1000:
+                return f"{p / 1000:.1f}k"
+            if ap >= 100:
+                return f"{p:.0f}"
+            if ap >= 1:
+                return f"{p:.2f}"
+            return f"{p:.4g}"
+
+        # 只标最近的一个 HVN / LVN, 避免和 SMC/关键位标签打架
+        for kind, key, col in (("HVN", "hvns", C_VP_HVN),
+                               ("LVN", "lvns", C_VP_LVN)):
+            nodes = []
+            for z in prof.get(key) or []:
+                top, bottom = z.get("top"), z.get("bottom")
+                if top is None or bottom is None:
+                    continue
+                if top < y0 or bottom > y1:
+                    continue
+                nodes.append((float(top), float(bottom), z))
+            nodes.sort(key=lambda x: abs((x[0] + x[1]) / 2 - price))
+            for top, bottom, z in nodes[:1]:
+                ax.axhspan(bottom, top, color=col,
+                           alpha=0.06 if kind == "HVN" else 0.05,
+                           linewidth=0, zorder=0.4)
+                y = (top + bottom) / 2
+                pct = float(z.get("volume_pct") or 0) * 100
+                label = f"{kind} {_px(y)}" + (f" {pct:.0f}%" if kind == "HVN" else "")
+                ax.text(x1 - 0.3, y, label, color=col, fontsize=5.5,
+                        va="center", ha="right", alpha=0.9, clip_on=True,
+                        zorder=4,
+                        bbox=dict(boxstyle="round,pad=0.06", facecolor=C_BG,
+                                  edgecolor="none", alpha=0.35))
+
+        poc = prof.get("poc")
+        if poc:
+            ax.axhline(poc, color=C_VP_POC, linewidth=0.8, linestyle="--",
+                       alpha=0.7, zorder=1.05)
+            ax.text(x1 - 0.3, poc, f"POC {_px(poc)}", color=C_VP_POC,
+                    fontsize=5.5, va="center", ha="right", alpha=0.9,
+                    clip_on=True, zorder=5,
+                    bbox=dict(boxstyle="round,pad=0.06", facecolor=C_BG,
+                              edgecolor="none", alpha=0.35))
+        for lvl in (prof.get("vah"), prof.get("val")):
+            if lvl:
+                ax.axhline(lvl, color=C_VP_POC, linewidth=0.45,
+                           linestyle=":", alpha=0.35, zorder=1.0)
+
     # 辅助: 画 SMC 订单区域 (FVG 点线 / OB 实线; 绿=多头区域, 红=空头区域)
     def _draw_zones(ax, zlist):
         try:
@@ -542,6 +606,7 @@ def make_chart(
 
     # 布林带 + MA20 (全量历史, 与其他周期统一)
     _draw_bb(ax1, c_full, x, period=20, std=2.0)
+    _draw_vp(ax1, (vp or {}).get("1h"), c[-1])
 
     # 1h 关键位: 支撑绿 / 阻力红, 浅色 band 区域 + 清晰中线 + 价格标签
     if levels:
@@ -624,6 +689,7 @@ def make_chart(
                 facecolor=col15, edgecolor=col15, linewidth=0.35))
         # 15M 布林带 + MA20 (全量历史计算, 尾部显示)
         _draw_bb(ax15, c15_full, x15)
+        _draw_vp(ax15, (vp or {}).get("15m"), c15[-1])
         # 15M 关键位 (带 band)
         for lv in (levels_15m_chart or []):
             if isinstance(lv, dict):
@@ -684,6 +750,7 @@ def make_chart(
                 (xd[i] - wd / 2, min(od[i], cd[i])), wd, abs(cd[i] - od[i]) or 1e-6,
                 facecolor=cold, edgecolor=cold, linewidth=0.45))
         _draw_bb(axd, cd_full, xd)  # 日线布林带 + MA20
+        _draw_vp(axd, (vp or {}).get("1d"), cd[-1])
         # 日线关键位 (带 band)
         for lv in (levels_1d_chart or []):
             if isinstance(lv, dict):
@@ -743,6 +810,7 @@ def make_chart(
                 facecolor=col4, edgecolor=col4, linewidth=0.4))
         # 4H 布林带 + MA20 (全量历史计算, 尾部显示)
         _draw_bb(ax3, c4_full, x4)
+        _draw_vp(ax3, (vp or {}).get("4h"), c4[-1])
         # 4H 关键位 (带 band)
         for lv in (levels_4h_chart or []):
             if isinstance(lv, dict):
