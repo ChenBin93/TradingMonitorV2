@@ -1,47 +1,63 @@
 # AGENTS.md
 
 ## 这是什么
-TradingMonitor V2 — OKX 永续合约实时监控 + 量化研究系统。Python 3.10，仓库根目录平铺的顶层 .py 模块（无包结构），无测试框架、无 CI、无 lint。docs/ 是策略知识库；README.md 的信号清单已过时，以 docs/LIVE_SYSTEM.md 为准。
+TradingMonitor V2 — OKX 永续合约实时监控 + 量化研究 + 纸面/模拟盘交易。Python 3.10。
+三个相对独立的子系统：根目录监控（`main.py`）、`research/` 研究、`live_trader/` 交易执行。
+无 CI / lint / typecheck；根目录 `.py` 是平铺模块，但 `research/` 与 `live_trader/` 是包（有 `__init__.py`）。
+根目录 `tsconfig.json` + `dist/` 是误留的 TS 残留（仓库无 `.ts` 源文件），不要当成构建系统。
 
-## 常用命令
-- 启动 live: `cp secrets.yaml.example secrets.yaml`（填密钥）→ `python3 main.py`
-- 重启: `bash start.sh`（杀旧进程 → nohup 启动；日志 logs/main.log，启动输出 /tmp/v2.log）
-- 健康检查: `curl localhost:8080`（端口见 config.yaml health.port）
-- 重建自选列表并重启: `bash update_watchlist.sh`（crontab 建议: 每周一 `0 8 * * 1`）
+## 入口与命令
+监控（端口 8080）：
+- 首次：`cp secrets.yaml.example secrets.yaml`（填密钥）→ `python3 main.py`
+- 重启：`bash start.sh`（nohup 启动；日志 `logs/main.log`，启动输出 `/tmp/v2.log`）
+- 健康检查：`curl localhost:8080`
+- 重建自选列表并重启：`bash update_watchlist.sh`
+- 注意：`start.sh` 用 `python3 .*main.py` 杀进程，**也会杀掉 `live_trader/main.py`**；live_trader 在跑时别用它重启监控。
 
-## Live 系统
-- 入口 main.py `async_main()`；每 5 分钟对齐已收盘 5m bar 扫描：indicators.compute → relative_strength → signals → main.py `_enrich_alert`（富化）→ market_state.scene_of（场景引擎）→ 飞书推送
-- 信号 = signals.py 的 `_check_*` 函数 + 在 SIGNALS 注册；**信号本身无 edge（≈50%），edge 全部来自场景引擎**——改信号/场景后必须回测验证，不能只看单信号命中率
-- 富化标记逻辑集中在 main.py `_enrich_alert`（改标记去那里）
-- config.yaml 控制自选列表/指标参数/持仓监控（position.enabled=false 默认关，需 okx api_key）
-- 美股代币仅美盘 UTC 13:30-21:00 推送，金属/币 24h；显示时间均为北京时间
+live_trader（`--mode paper` 默认；`okx` 模式会真实下单）：
+- 单策略：`python3 live_trader/main.py --mode paper --feed replay --start 2026-07-01`
+- BB60：`python3 live_trader/main_bb60.py --mode okx`
+- BBML：`python3 live_trader/main_bbml.py --mode paper --feed replay`
+- 多策略：`python3 live_trader/unified.py --mode paper --feed replay --start 2026-07-01`（压测用 `--config live_trader/config_stress.yaml`）
+- 状态端口：8090 单策略 / 8095 bbml / 8096 bb60 / 8097 unified / 8098 stress；`/status`、`/healthz`
+- `replay` 读 `data/backtest.db`；`okx` 走 ccxt，demo 需 config 里 `okx.sandbox: true` 与 secrets 文件。
+- **secrets 默认路径不一致**：`main.py` → `live_trader/secrets.yaml`；`main_bb60.py` / `main_bbml.py` / `unified.py` → `live_trader/secrets_bbml.yaml`（均 gitignored；paper 模式无需 secrets 文件）。
 
-## 回测与研究（重点）
-- **研究权威文档 = `research/PLAN.md`**（C 系列协议，2026-08-12 定稿）。A/B 系列（2026-08-03~05）29 项研究因未来函数/口径违规于 2026-08-12 整体作废，已移入 `research/archive/`——**旧研究结论一律不得引用**（作废原因见 research/archive/README.md）
-- `data/backtest.db`（gitignored，保留）：20 标的 × 5m/1h/4h × 3 年（2023-08→2026-08，约 690 万行）原始 K 线；与 live 的 data/history.db 完全独立。如需补充/重下数据可参考 history.py 的 OKX history-candles 分页逻辑（after 参数翻向过去）
-- **未来函数是本仓库第一大禁忌**：K线时间戳 = bar 开盘时间；研究只能用已收盘 bar；MTF 对齐走 `align_higher`；结构检测必须在线聚类+冻结（全样本聚类=未来函数）。**每次研究前必跑两道门禁，任一失败即停**：
-  1. 引擎门禁：`python3 -m pytest research/tests -q`（约 4 分钟；黄金测试 + 未来函数不变性测试 + MTF 边界 + 真实数据对拍 + 性质测试）
-  2. 研究脚本门禁：`python3 research/check_study.py <script>`（import 白名单/禁止模式 AST 检查/.out 头部 sha256 校验/GATE 区块校验/数字指纹/成对性/发布门槛强制，任一违规 FAIL 并报文件+行号）
-- **分层编号**：c1x 描述层（市场事实，纯描述，无入场）/ c2x 条件层（条件 1:1 胜率/倾向）/ c3x 策略层（策略期望 + 成本核算 + vectorbt 二层 + live 试点）。脚本写 `research/studies/`，输出 `research/notes/`
-- **研究脚本模板**：docstring 预注册（标题 + 预注册假设 H1.. 运行前锁定、结论逐条回应 + 无未来函数设计逐特征信息边界表 + 数据/参数声明 + 发布门槛自检 + 运行命令），check_study 校验；`PARAMS` 唯一参数源；GATE 自检内置（GBM ≥30 种子、与同管线重放的无条件基线 ≈50%±1pp，失败 SystemExit）
-- **发布门槛**（任何"正期望/edge/有效"结论必须全绿）：真实 − 正确构造的随机游走基线（GBM，固定种子序列 ≥30，禁换种子刷结果）> 0 且分年稳定且 n ≥ MIN_N；条件层加 GATE≈50% + 分年 + 净效应 + 成本行；策略层加成本核算。结论每个数字带 `(.out:L行号)` 引用，禁止新引入 .out 没有的分层
-- **因果模块**（研究基础设施唯一出口，禁止自写替代）：
-  - `research/causal.py` — rolling_percentile / rolling_rank（禁全样本分位）/ causal_confirmed（事后标签因果可用版，conf∈[t-60,t-24]，[t-23,t] 内突破剔除）/ frozen_cluster（在线聚类+冻结）
-  - `research/ctx.py` — make_ctx 是截断对齐的唯一构造路径（内部统一 `iloc[warmup:]`）；entries_from_events 保证全长度布尔
-  - 引擎（caliber.py / outcome.py / sim_market.py / data_loader.py）+ research/tests/ 经 2026-08-12 审计无未来函数，保留；研究脚本禁止硬编码口径
-- **禁止项**（check_study AST 拦截）：自写 outcome 引擎（同现 tp/sl 变量 + 逐 bar 循环）；价格数组手动切片（必须走 ctx.make_ctx）；`np.percentile/quantile` 作用于特征（必须 rolling_percentile）；`searchsorted(conf,...)` 事后标签条件化（必须 causal_confirmed）；研究脚本互 import
-- **研究纪律**：改脚本 = 重跑 + 结论重写（sha256 校验）；每研究一个 commit（脚本+notes+.out）；禁止从脏工作树运行；负结果同等归档；提交前缀风格: `research:` / `live:` / `fix:` / `docs:`
+测试（没有统一测试框架约定，命令即验证）：
+- 研究引擎：`python3 -m pytest research/tests -q`（132 tests；依赖 `data/backtest.db` 的真实数据测试在缺库时 skip）
+- 研究级脚本门禁：`python3 research/check_study.py research/studies/<script>.py`
+- live_trader：`python3 -m pytest live_trader/tests/test_rules_signal.py -q`；其余是脚本：`python3 live_trader/tests/test_replay_e2e.py` / `python3 live_trader/tests/test_bb60_alignment.py` / `python3 live_trader/tests/test_bbml_signal_alignment.py`（后两者需 `data/backtest.db`，bbml 对拍还需本地 `bb_ml_reversion/`）
 
-## 文档
-- research/PLAN.md — **研究权威文档**（C 系列协议：三层门禁/编号分层/脚本模板/发布门槛/路线图）
-- **docs/RESEARCH_C_SERIES_SUMMARY.md — C 系列最终总结（2026-08-13）：13 项研究结果总表、可信事实清单、Phase 2 四候选全负结论与四条方法学教训；研究数字的唯一速查入口**
-- docs/LIVE_SYSTEM.md — 当前 live 系统规格；**运行规格类内容（端口/启动/推送时间窗/live 数据流）仍有效**；涉及研究数字的段落（SCENE_WR 胜率表、关键位质量分、"类型A 贴位"等）已加作废戳与行内标注（2026-08-12），不采信
-- docs/SESSION_SUMMARY.md — 已加作废戳（2026-08-12 批次作废），研究结论速查不再可采信
-- docs/MARKET_STATE_STRATEGY_MAP.md — 已加作废戳，不采信
-- 多处引用 docs/STRATEGY_VALIDATION.md（45章）但该文件不存在——以代码和 research/PLAN.md 为准
+## 监控系统（main.py）
+- 每 5 分钟对齐已收盘 5m bar：`indicators.compute` → `relative_strength` → `signals` → `main.py _enrich_alert`（富化）→ `market_state.scene_of` → `chart.py` 出图 → 飞书。
+- 加信号：在 `signals.py` 写 `_check_*` 并在 `SIGNALS` 注册；富化标记集中在 `_enrich_alert`。
+- `config.yaml` 管自选/指标参数/持仓监控（`position.enabled` 默认 false，需 OKX API key）。
+- 美股代币仅美盘 UTC 13:30-21:00 推送，金属/币 24h；显示时间为北京时间。
+- `README.md` 的信号清单已过时，以 `signals.py` + `docs/LIVE_SYSTEM.md` 的运行规格为准。`docs/LIVE_SYSTEM.md` 中的胜率/edge 数字来自 2026-08-12 前作废批次，不得引用。
+
+## 研究与回测（重点）
+- 权威文档 = `research/PLAN.md`。旧 A/B 系列 29 项因未来函数/口径违规于 2026-08-12 整体作废，在 `research/archive/`，**数字一律不得引用**。
+- `docs/RESEARCH_C_SERIES_SUMMARY.md` 只是 2026-08-13 的阶段性快照（c12-c19/c2x）；之后的学习级研究延续到 c68，最新结论在 `research/notes/*.conclusion.md`，以 notes + PLAN 表格为准。
+- **两档协议**（PLAN §学习级）：
+  - **学习级**（c32 起，docstring 标 `[学习级]`）：按 PLAN **不跑 pytest、不跑 check_study**（脚本 docstring 明写）。仍须 docstring 预注册冻结、内置 GBM null/GATE、因果纪律、dev 先行、`.out` 数字引用；结论不得作交易依据。对这些脚本跑 `check_study` 会 FAIL，属预期，不要"修"成通过。
+  - **研究级**：`pytest research/tests` → `check_study` → 发布门槛全绿；20 标的 × 分年，MIN_N=200。
+- **未来函数是第一禁忌**：K 线时间戳 = bar 开盘；只用已收盘 bar；MTF 对齐走 `research/ctx.make_ctx`（内部 `iloc[warmup:]`）；结构检测必须在线聚类 + 冻结（全样本聚类 = 未来函数）；特征分位必须 `causal.rolling_percentile/rolling_rank`，禁止 `np.percentile/quantile` 作用于特征；禁止手动价格数组切片；禁止研究脚本互 import。
+- **发布门槛**：任何"正期望/edge/有效/可交易"必须 真实 − GBM（≥30 固定种子）> 0 + 分年稳定 + n ≥ MIN_N（条件层再加 GATE≈50%、净效应、成本行；策略层加成本核算）。每个数字标 `(.out:L行号)`。
+- 目录：脚本 `research/studies/`，结论 + `.out` 放 `research/notes/`（成对）；模板 `_TEMPLATE.py` / `_TEMPLATE.conclusion.md`。
+- 数据：`data/backtest.db`（20 标的 × 5m/1h/4h × 2023-08~2026-08，约 690 万行 / 1GB，gitignored，但回测与回放必需）；`data/control.db` 传统市场对照（gitignored）。
+- 纪律：改脚本 = 重跑 + 重写结论（`.out` 头 sha256 校验）；每研究一个 commit；禁止脏工作树运行；负结果同等归档。
+- **`research/levels.py` 是 live 生产依赖，不得归档**（main.py 图表路径 → `key_levels.py` → `research.levels.cluster_levels`）。
+
+## live_trader（纸面/模拟盘）
+- `STRATEGY.md` 是顺趋势均值回归 v1.0 规格；`live_trader/config.yaml` 参数必须与 `research/backtest_bb_strategy.py` 一致，改参数 = 重跑回测 + 更新文档。
+- 结构：`main.py`（单策略 Trader）/ `unified.py`（多策略×品种）/ `signal_base.py`（引擎注册表 + action 协议）/ `signals.py` / `rules_signal.py`（压测规则引擎）/ `risk.py` / `executor.py`（PaperBroker / OkxBroker）/ `state.py` / `recorder.py` / `data_feed.py`（ReplayFeed / OkxFeed）。
+- 新策略：实现 `from_json` / `on_bar` / `snapshot`（可选 `add_bar` / `TWO_PHASE` / `reject_open`）并在 `signal_base` 注册，config 用 `engine` 名引用。**同 symbol 同一时刻只能挂一个策略**（OKX 单向持仓单槽）。
+- 成交语义与回测一致：挂单价被前一根已收盘 bar 的 high/low 覆盖即成交；BB60/BBML 是两拍执行（信号 t 收盘 → t+1 open）。
+- `bb60_long/`（规格 + frozen model）与 `bb_ml_reversion/`（第三方，gitignored）是只读参考；生产侧的 `live_trader/bb*_signal.py` 是自包含移植，**不要直接 import 策略包内部函数**。`bb_ml_reversion/V1` 的 15M 桶有轻微桶内未来（见 `research/notes/BBML_15M_BUCKET_EDGE_ISSUE_20260903.md`），live 侧按已收盘桶严格因果，不追求与其逐笔对齐。
+- state 目录：`live_trader/state*`；交易记录在 `state_unified/trades.jsonl`（含 signal_px/fill_px/slip_bp/order_id/latency）。
 
 ## 注意
-- 无测试/无 lint，验证 = 运行脚本读输出
-- secrets.yaml 必须存在（gitignored）；勿提交 data/*.db、logs/*
-- **research/levels.py 是 live 依赖，不得归档**：main.py:581 → key_levels.py:19 → `research.levels.cluster_levels`（关键位监控核心）。A/B 批次未提交的 levels batch helpers 改动已存档于 `research/archive/patches/levels_batch_helpers_uncommitted.patch`（研究全作废不留用）；levels.py 修复（PLAN.md §2 R1/R2）须在 HEAD 基础上重写
-- A/B 批次作废原因（一句话）：A3 索引错位、confirmed 未来标签泄漏、B4 结论不可复现、B4e 全样本分位等致命缺陷，详见 research/archive/README.md 与 research/PLAN.md
+- `secrets.yaml` / `live_trader/secrets_*.yaml` 均为 gitignored；勿提交 `data/*.db`、`logs/*`。
+- 无 lint/typecheck；验证 = 跑上述测试/回放脚本读输出。
+- 提交前缀：`research:` / `live:` / `fix:` / `docs:`；每逻辑项一个 commit，只 stage 相关文件。
+- 已作废、不得引用其研究数字：`docs/SESSION_SUMMARY.md`、`docs/MARKET_STATE_STRATEGY_MAP.md`，以及 `docs/LIVE_SYSTEM.md` 中的研究数字段落（运行规格仍有效）。
