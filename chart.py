@@ -28,7 +28,8 @@ C_TEXT = "#d8dce6"
 C_DIM = "#7a8194"     # 次要文字
 C_VP_HVN = "#4c78a8"  # 高成交量节点 (蓝)
 C_VP_LVN = "#b07aa1"  # 低成交量节点 (紫)
-C_VP_POC = "#f2c94c"  # POC (黄)
+C_VP_POC = "#f2994a"  # POC (橙)
+C_VP_VA = "#9db0c9"   # VAH/VAL (浅蓝灰, 比网格亮)
 
 
 def pick_levels(levels: list[dict], price: float, atr: float,
@@ -421,6 +422,8 @@ def make_chart(
             x0, x1 = ax.get_xlim()
         except Exception:
             return
+        bs = float(prof.get("bin_size") or 0.0)
+        max_dist = 4.0 * bs if bs > 0 else abs(price) * 0.08
 
         def _px(p):
             ap = abs(p)
@@ -432,7 +435,12 @@ def make_chart(
                 return f"{p:.2f}"
             return f"{p:.4g}"
 
-        # 只标最近的一个 HVN / LVN, 避免和 SMC/关键位标签打架
+        def _dist(top, bottom):
+            if bottom <= price <= top:
+                return 0.0
+            return min(abs(price - top), abs(price - bottom))
+
+        # 只标最近的一个 HVN / LVN, 且必须离当前价不远 (否则标签看着像画错)
         for kind, key, col in (("HVN", "hvns", C_VP_HVN),
                                ("LVN", "lvns", C_VP_LVN)):
             nodes = []
@@ -440,10 +448,13 @@ def make_chart(
                 top, bottom = z.get("top"), z.get("bottom")
                 if top is None or bottom is None:
                     continue
+                top, bottom = float(top), float(bottom)
                 if top < y0 or bottom > y1:
                     continue
-                nodes.append((float(top), float(bottom), z))
-            nodes.sort(key=lambda x: abs((x[0] + x[1]) / 2 - price))
+                if _dist(top, bottom) > max_dist:
+                    continue
+                nodes.append((top, bottom, z))
+            nodes.sort(key=lambda x: _dist(x[0], x[1]))
             for top, bottom, z in nodes[:1]:
                 ax.axhspan(bottom, top, color=col,
                            alpha=0.06 if kind == "HVN" else 0.05,
@@ -451,25 +462,29 @@ def make_chart(
                 y = (top + bottom) / 2
                 pct = float(z.get("volume_pct") or 0) * 100
                 label = f"{kind} {_px(y)}" + (f" {pct:.0f}%" if kind == "HVN" else "")
-                ax.text(x1 - 0.3, y, label, color=col, fontsize=5.5,
-                        va="center", ha="right", alpha=0.9, clip_on=True,
+                # 放带内左端, 避开右侧已经拥挤的价签区
+                ax.text(x0 + 0.6, y, label, color=col, fontsize=5.5,
+                        va="center", ha="left", alpha=0.9, clip_on=True,
                         zorder=4,
                         bbox=dict(boxstyle="round,pad=0.06", facecolor=C_BG,
                                   edgecolor="none", alpha=0.35))
 
         poc = prof.get("poc")
-        if poc:
-            ax.axhline(poc, color=C_VP_POC, linewidth=0.8, linestyle="--",
-                       alpha=0.7, zorder=1.05)
-            ax.text(x1 - 0.3, poc, f"POC {_px(poc)}", color=C_VP_POC,
-                    fontsize=5.5, va="center", ha="right", alpha=0.9,
+        if poc and abs(float(poc) - price) <= max_dist:
+            poc = float(poc)
+            ax.axhline(poc, color=C_VP_POC, linewidth=0.9, linestyle="--",
+                       alpha=0.75, zorder=1.05)
+            ax.text(x0 + 0.6, poc, f"POC {_px(poc)}", color=C_VP_POC,
+                    fontsize=5.5, va="center", ha="left", alpha=0.9,
                     clip_on=True, zorder=5,
                     bbox=dict(boxstyle="round,pad=0.06", facecolor=C_BG,
                               edgecolor="none", alpha=0.35))
         for lvl in (prof.get("vah"), prof.get("val")):
-            if lvl:
-                ax.axhline(lvl, color=C_VP_POC, linewidth=0.45,
-                           linestyle=":", alpha=0.35, zorder=1.0)
+            if lvl and abs(float(lvl) - price) <= max_dist:
+                ax.axhline(float(lvl), color=C_VP_VA, linewidth=0.9,
+                           linestyle=":", alpha=0.75, zorder=1.0)
+        # 防止 axhspan/axhline 把面板 y 轴撑到远节点
+        ax.set_ylim(y0, y1)
 
     # 辅助: 画 SMC 订单区域 (FVG 点线 / OB 实线; 绿=多头区域, 红=空头区域)
     def _draw_zones(ax, zlist):
