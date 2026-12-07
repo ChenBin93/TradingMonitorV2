@@ -12,29 +12,27 @@ import numpy as np
 
 
 def gbm_ohlc(n, sig, seed=0, sub=8, start=100.0):
-    """几何布朗运动 OHLC — bar 内 sub 子步随机游走
+    """几何布朗运动 OHLC — bar 内 sub 子步随机游走 (向量化)
 
     返回 (open, high, low, close) 数组
     """
     rng = np.random.default_rng(seed)
     sig_sub = sig / np.sqrt(sub)
-    o = np.empty(n)
-    h = np.empty(n)
-    l = np.empty(n)
-    c = np.empty(n)
-    prev = start
-    for j in range(n):
-        o[j] = prev
-        p = prev
-        hi = lo = prev
-        for _ in range(sub):
-            p *= np.exp(rng.normal(0.0, sig_sub))
-            if p > hi:
-                hi = p
-            if p < lo:
-                lo = p
-        h[j], l[j], c[j] = hi, lo, p
-        prev = p
+    # 一次性生成 n×sub 步对数收益, 再按 bar 内累计
+    rets = rng.normal(0.0, sig_sub, size=(n, sub))
+    cum = np.cumsum(rets, axis=1)                     # bar 内累计对数收益 (含起点0)
+    path = np.concatenate([np.zeros((n, 1)), cum], axis=1)  # 含起点 0, 形状 (n, sub+1)
+    # bar 起点对数价格 = start × exp(之前所有子步收益之和)
+    start_log = np.log(start)
+    prior = np.concatenate([[0.0], np.cumsum(rets.sum(axis=1))[:-1]])
+    bar_opens = start_log + prior
+    # 每条路径 = bar 起点 + bar 内累计收益
+    log_matrix = bar_opens[:, None] + path
+    px = np.exp(log_matrix)
+    o = px[:, 0]
+    h = px.max(axis=1)
+    l = px.min(axis=1)
+    c = px[:, -1]
     return o, h, l, c
 
 
