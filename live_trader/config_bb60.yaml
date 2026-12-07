@@ -1,0 +1,14 @@
+# BB60-Long 校准策略 demo 配置
+symbol:
+  name: BTC/USDT:USDT
+  timeframe: 5m
+
+model_path: bb60_long/bb60_long_model.json
+
+paper:
+  initial_equity: 100.0
+  fee_rate: 0.0002     # 单边 2bp (4bp 往返与回测一致)
+
+state_dir: live_trader/state_bb60
+health:
+  port: 8096
