@@ -38,11 +38,12 @@ class ReplayFeed:
         self.warmup_bars = warmup_bars
         conn = sqlite3.connect(db_path)
         q = ("SELECT timestamp, open, high, low, close, volume FROM candles "
-             "WHERE symbol=? AND timeframe=? ORDER BY timestamp")
+             "WHERE symbol=? AND timeframe=?")
         params = [symbol, tf]
         if start:
             q += " AND timestamp >= ?"
             params.append(start)
+        q += " ORDER BY timestamp"
         self.df = pd.read_sql_query(q, conn, params=params)
         conn.close()
         self.df["timestamp"] = pd.to_datetime(self.df["timestamp"], utc=True)
