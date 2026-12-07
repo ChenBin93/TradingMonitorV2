@@ -185,6 +185,9 @@ class OKXClient:
             return []
         bars = []
         for b in reversed(data["data"]):
+            # confirm=0 → 未收盘 bar, 不进缓存 (与 WS 口径一致, 防未来函数)
+            if len(b) > 8 and str(b[8]) == "0":
+                continue
             bars.append({
                 "timestamp": datetime.fromtimestamp(int(b[0]) / 1000),
                 "open": float(b[1]), "high": float(b[2]),
@@ -232,12 +235,17 @@ class OKXClient:
 
             batch = []
             for b in data["data"]:
+                # confirm=0 → 未收盘 bar, 不进缓存
+                if len(b) > 8 and str(b[8]) == "0":
+                    continue
                 ts = datetime.fromtimestamp(int(b[0]) / 1000)
                 batch.append({
                     "timestamp": ts,
                     "open": float(b[1]), "high": float(b[2]),
                     "low": float(b[3]), "close": float(b[4]), "volume": float(b[5]),
                 })
+            if not batch:
+                break
 
             if not all_bars:
                 all_bars = batch

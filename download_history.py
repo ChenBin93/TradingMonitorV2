@@ -38,6 +38,9 @@ def fetch_okx_history(symbol: str, timeframe: str, target_bars: int = 1000) -> l
         batch = data["data"]
         batch_bars = []
         for b in batch:
+            # confirm=0 → 未收盘 bar, 不入库
+            if len(b) > 8 and str(b[8]) == "0":
+                continue
             ts = datetime.fromtimestamp(int(b[0]) / 1000)
             batch_bars.append({
                 "timestamp": ts,
@@ -47,6 +50,8 @@ def fetch_okx_history(symbol: str, timeframe: str, target_bars: int = 1000) -> l
                 "close": float(b[4]),
                 "volume": float(b[5]),
             })
+        if not batch_bars:
+            break
 
         if not all_bars:
             all_bars = batch_bars
