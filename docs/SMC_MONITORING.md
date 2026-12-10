@@ -67,6 +67,7 @@ OB 在突破 bar 收盘确认（`created_at = 突破 bar`），不使用突破�
 smc:
   enabled: true
   timeframes: ["1h", "4h", "日线"]
+  alert_timeframes: ["1h", "4h"]   # 日线只做 4H 叠加, 不单独报警
   approach_atr: 0.5
   max_show: 6
   max_dist_atr: 4.0

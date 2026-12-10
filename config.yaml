@@ -65,6 +65,15 @@ logging:
 account:
   risk_pct: 1
   leverage: 10
+# 图表布局
+chart:
+  show_daily_panel: false            # false=4H 全宽, 日线只做叠加
+  daily_overlay: true                # 把日线关键位/SMC区域叠到 4H 面板
+
+# 基础预警周期 (日线只做 4H 叠加, 不单独报警)
+alerts:
+  timeframes: ["1h", "4h"]
+
 # 预警图表推送 (需飞书应用开通 im:resource 权限; 全图表化一条消息)
 feishu_image:
   enabled: true         # 已开通权限 (2026-09-01)
@@ -75,6 +84,7 @@ feishu_image:
 smc:
   enabled: true
   timeframes: ["1h", "4h", "日线"]   # 检测周期 (5m 扫描节奏不变)
+  alert_timeframes: ["1h", "4h"]     # 只对这些周期单独报警; 日线只做 4H 叠加
   approach_atr: 0.5                  # L1 接近阈值 (ATR)
   max_show: 6                        # 每周期展示/画图区域上限
   max_dist_atr: 4.0                  # 图表只画当前价 4ATR 内的区域

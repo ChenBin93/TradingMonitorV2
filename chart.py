@@ -30,6 +30,7 @@ C_VP_HVN = "#4c78a8"  # 高成交量节点 (蓝)
 C_VP_LVN = "#b07aa1"  # 低成交量节点 (紫)
 C_VP_POC = "#f2994a"  # POC (橙)
 C_VP_VA = "#9db0c9"   # VAH/VAL (浅蓝灰, 比网格亮)
+C_DAILY = "#f2c94c"   # 日线叠加 (黄)
 
 
 def pick_levels(levels: list[dict], price: float, atr: float,
@@ -204,6 +205,8 @@ def make_chart(
     dow_marks: dict | None = None,
     zones: dict | None = None,
     vp: dict | None = None,
+    show_daily: bool = True,
+    daily_overlay: bool = True,
     out_dir: str = "/tmp/charts",
     n_bars: int = 48,
 ) -> str:
@@ -223,6 +226,8 @@ def make_chart(
     dow_marks: 各周期道氏段高低点标记 {"1d": [(idx, price, 'H'/'L'), ...], "4h":..., "1h":..., "15m":...}
     zones: SMC 区域 {"1d"/"4h"/"1h"/"15m": [{top,bottom,x0,x1,kind,side,label,status}]}
     vp: 成交量分布 {"1d"/"4h"/"1h"/"15m": compute_volume_profile 返回值}
+    show_daily: 是否单独显示日线 K 线面板 (false = 4H 全宽 + 日线关键位/SMC 叠加)
+    daily_overlay: show_daily=false 时是否把日线关键位/SMC 区域叠到 4H 面板
     n_bars: 每面板显示根数 (默认 48)
     """
     import matplotlib
@@ -295,20 +300,21 @@ def make_chart(
     fname = f"{symbol.replace('/', '_').replace(':', '_')}_{tf}.png"
     path = os.path.join(out_dir, fname)
 
-    # ── 布局: 信息栏(整宽) + 2×2 网格 (上排: 日线/4H, 下排: 1H/15M) ──
+    # ── 布局: 信息栏(整宽) + 上排(4H) + 下排(1H/15M) ──
+    # show_daily=True: 日线/4H 并排; false: 4H 全宽, 日线信息叠加到 4H
     has_15m = df_15m is not None and len(df_15m) >= 20
     has_4h = df_4h is not None and len(df_4h) >= 20
-    has_1d = df_1d is not None and len(df_1d) >= 20
-    # 网格: 每周期占一格 (价格+量上下)
-    # 上排周期: [日线, 4H]; 下排周期: [1H, 15M]
-    top_row = [x for x in (("1d", has_1d), ("4h", has_4h)) if x[1]]
+    show_1d_panel = bool(show_daily and df_1d is not None and len(df_1d) >= 20)
+    has_1d = show_1d_panel
+    top_row = [x for x in (("1d", show_1d_panel), ("4h", has_4h)) if x[1]]
     bot_row = [x for x in (("1h", True), ("15m", has_15m)) if x[1]]
-    n_top = len(top_row)
-    n_bot = len(bot_row)
-    n_col = max(n_top, n_bot, 1)
+    n_col = max(len(top_row), len(bot_row), 1)
     fig = plt.figure(figsize=(6.2 * n_col, 9.0), facecolor=C_BG)
     # 5 行网格: 0=信息栏, 1-2=上排(价格+量), 3-4=下排(价格+量)
-    gs = fig.add_gridspec(5, n_col, height_ratios=[0.8, 3.0, 0.9, 3.0, 0.9],
+    # 混合布局: 无日线面板时 4H 更高; 有日线面板时上下等分
+    h_ratios = ([0.8, 3.6, 0.9, 2.6, 0.9] if not show_1d_panel
+                else [0.8, 3.0, 0.9, 3.0, 0.9])
+    gs = fig.add_gridspec(5, n_col, height_ratios=h_ratios,
                           hspace=0.30, wspace=0.20,
                           left=0.05, right=0.985, top=0.94, bottom=0.06)
     ax0 = fig.add_subplot(gs[0, :])   # 信息栏 (整宽)
@@ -318,17 +324,21 @@ def make_chart(
     ax1 = ax2 = None
     ax3 = ax4 = None
     axd = axdv = None
-    # 上排: 日线 (col 0), 4H (col 1)
-    col = 0
-    if has_1d:
-        axd = fig.add_subplot(gs[1, col])
-        axdv = fig.add_subplot(gs[2, col], sharex=axd)
+    if show_1d_panel:
+        # 上排: 日线 (col 0), 4H (col 1)
+        axd = fig.add_subplot(gs[1, 0])
+        axdv = fig.add_subplot(gs[2, 0], sharex=axd)
         plot_axes += [axd, axdv]
-        col += 1
-    if has_4h:
-        ax3 = fig.add_subplot(gs[1, col])
-        ax4 = fig.add_subplot(gs[2, col], sharex=ax3)
-        plot_axes += [ax3, ax4]
+        if has_4h:
+            ax3 = fig.add_subplot(gs[1, 1])
+            ax4 = fig.add_subplot(gs[2, 1], sharex=ax3)
+            plot_axes += [ax3, ax4]
+    else:
+        # 4H 全宽 (日线不单独出 K 线)
+        if has_4h:
+            ax3 = fig.add_subplot(gs[1, :])
+            ax4 = fig.add_subplot(gs[2, :], sharex=ax3)
+            plot_axes += [ax3, ax4]
     # 下排: 1H (col 0), 15M (col 1)
     col = 0
     ax1 = fig.add_subplot(gs[3, col])
@@ -485,6 +495,71 @@ def make_chart(
                            linestyle=":", alpha=0.75, zorder=1.0)
         # 防止 axhspan/axhline 把面板 y 轴撑到远节点
         ax.set_ylim(y0, y1)
+
+    # 辅助: 日线不单独出面板时, 把日线关键位/SMC 区域叠到 4H 上 (只留附近)
+    def _draw_daily_overlay(ax, levels_1d, zones_1d, x_last, price):
+        try:
+            y0, y1 = ax.get_ylim()
+            x0, _x1 = ax.get_xlim()
+        except Exception:
+            y0 = y1 = None
+            x0 = 0.0
+        max_dist = abs(price) * 0.08
+        placed: list[float] = []
+        yspan = (y1 - y0) if (y0 is not None and y1 is not None) else 0.0
+
+        def _can_label(y):
+            if yspan > 0 and any(abs(y - p) < 0.04 * yspan for p in placed):
+                return False
+            placed.append(y)
+            return True
+
+        # 日线 SMC: 不填色, 只画上下两条长虚线 + 左端 1D 徽标
+        # (与 4H 自己的"填充矩形"在视觉上分开)
+        for z in (zones_1d or [])[:3]:
+            if z.get("status") not in ("fresh", "touched"):
+                continue
+            try:
+                top, bottom = float(z["top"]), float(z["bottom"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if top <= bottom or abs((top + bottom) / 2 - price) > max_dist:
+                continue
+            col = C_SUP if z.get("side") == "bullish" else C_RES
+            for py in (top, bottom):
+                ax.axhline(py, color=col, linewidth=0.8, linestyle="--",
+                           alpha=0.65, zorder=0.8)
+            mid = (top + bottom) / 2
+            if _can_label(mid):
+                ax.text(0.012, mid, f"1D {z.get('label', 'SMC')}",
+                        transform=ax.get_yaxis_transform(),
+                        color=col, fontsize=6.5, va="center", ha="left",
+                        alpha=0.98, clip_on=True, zorder=6,
+                        fontweight="bold",
+                        bbox=dict(boxstyle="round,pad=0.10",
+                                  facecolor="#262b38", edgecolor=col,
+                                  linewidth=0.6, alpha=0.92))
+
+        # 日线关键位: 统一黄色虚线 + 左端 1D 价签, 与 4H 的绿/红实线区分
+        for lv in (levels_1d or []):
+            try:
+                px = float(lv["price"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if abs(px - price) > max_dist:
+                continue
+            ax.axhline(px, color=C_DAILY, linewidth=0.8, linestyle="--",
+                       alpha=0.65, zorder=0.9)
+            if _can_label(px):
+                ax.text(0.012, px, f"1D {px:.0f}", color=C_DAILY,
+                        transform=ax.get_yaxis_transform(),
+                        fontsize=6.5, va="center", ha="left", alpha=0.98,
+                        clip_on=True, zorder=6, fontweight="bold",
+                        bbox=dict(boxstyle="round,pad=0.10",
+                                  facecolor="#262b38", edgecolor=C_DAILY,
+                                  linewidth=0.6, alpha=0.92))
+        if y0 is not None:
+            ax.set_ylim(y0, y1)
 
     # 辅助: 画 SMC 订单区域 (FVG 点线 / OB 实线; 绿=多头区域, 红=空头区域)
     def _draw_zones(ax, zlist):
@@ -826,6 +901,9 @@ def make_chart(
         # 4H 布林带 + MA20 (全量历史计算, 尾部显示)
         _draw_bb(ax3, c4_full, x4)
         _draw_vp(ax3, (vp or {}).get("4h"), c4[-1])
+        if not show_1d_panel and daily_overlay:
+            _draw_daily_overlay(ax3, levels_1d_chart,
+                                (zones or {}).get("1d"), x4[-1], c4[-1])
         # 4H 关键位 (带 band)
         for lv in (levels_4h_chart or []):
             if isinstance(lv, dict):
@@ -846,7 +924,9 @@ def make_chart(
         _draw_regression(ax3, c4, x4, win=20)
         _draw_dow_marks(ax3, (dow_marks or {}).get("4h", []))
         _draw_zones(ax3, (zones or {}).get("4h", []))
-        _draw_extra(ax3, x4[-1], extra_4h, "↑")  # 最近大周期位参考
+        # 日线叠加时不再重复画“最近大周期位”虚线
+        if show_1d_panel or not daily_overlay:
+            _draw_extra(ax3, x4[-1], extra_4h, "↑")  # 最近大周期位参考
         ax3.set_title(f"4H 大周期 (最近 {len(d4)} 根)", color=C_DIM, fontsize=9, loc="left")
         ax3.set_ylabel("4H", color=C_TEXT, fontsize=8)
         # K线图横轴 = 距最新 K 线的根数

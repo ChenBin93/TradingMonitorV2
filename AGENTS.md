@@ -35,6 +35,7 @@ live_trader（`--mode paper` 默认；`okx` 模式会真实下单）：
 - 实际主循环走 `do_scan`：`key_levels` 关键位 + `early_warning.compose`（L1/L2/L3）+ `market_structure` 道氏状态 → 文本/图表；`signals.py` 的 `SIGNALS` 当前不在主循环内。
 - SMC 订单区域（FVG/OB）：`smc.py`（因果检测 + 触碰/拒绝/穿透状态）→ `do_scan` 追加预警 → `chart.py` 区域矩形。定义与配置见 `docs/SMC_MONITORING.md`，开关在 `config.yaml` 的 `smc` 段。描述性监控，不作方向/edge 结论。
 - 成交量分布（HVN/LVN/POC/VAH-VAL）：`volume_profile.py`（向量化，尾部 lookback，窗口因果）→ `do_scan` 追加行为预警 → `chart.py` 叠加；SMC 区域与 HVN/LVN 重叠时打 `叠HVN`/`LVN` 标签。见 `docs/VOLUME_PROFILE_MONITORING.md`，开关在 `config.yaml` 的 `volume_profile` 段。**不是逐笔订单流**。**2026-12-10 起默认关闭**（`enabled: false`）：量分布只作入场参考，不做持续监控；代码/测试保留可恢复。
+- 图表布局（2026-12-10）：`chart.show_daily_panel: false` → 4H 全宽主面板，日线关键位/SMC 区域以 `1D` 样式叠加到 4H；不再单独展示日线 K 线。基础预警 `alerts.timeframes: ["1h","4h"]`、SMC `alert_timeframes: ["1h","4h"]`，日线只作背景不单独报警。
 - 加信号：在 `signals.py` 写 `_check_*` 并在 `SIGNALS` 注册；富化标记集中在 `_enrich_alert`。
 - `config.yaml` 管自选/指标参数/持仓监控（`position.enabled` 默认 false，需 OKX API key）。
 - 美股代币仅美盘 UTC 13:30-21:00 推送，金属/币 24h；显示时间为北京时间。

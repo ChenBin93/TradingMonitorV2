@@ -686,6 +686,11 @@ def _send_warning_chart(cache: KlineCache, sym: str,
         extra_1h = _nearest_bigger(levels_4h_chart + levels_1d_chart, price_now)
         extra_4h = _nearest_bigger(levels_1d_chart, price_now)
         extra_1d = []  # 日线无更大周期
+        chart_cfg = (config or {}).get("chart", {})
+        show_daily = bool(chart_cfg.get("show_daily_panel", True))
+        daily_overlay = bool(chart_cfg.get("daily_overlay", True))
+        if not show_daily and daily_overlay:
+            extra_4h = []  # 由日线叠加层负责, 避免重复
 
         # ── 顶部信息栏 (来自 do_scan 的 item) ──
         info = {}
@@ -890,7 +895,8 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                           extra_4h=extra_4h,
                           extra_1h=extra_1h,
                           dow_marks=dow_marks, zones=zones_chart,
-                          vp=vp_chart)
+                          vp=vp_chart, show_daily=show_daily,
+                          daily_overlay=daily_overlay)
         if path:
             return sym, path
     except Exception as e:
@@ -1047,6 +1053,9 @@ def do_scan(
     smc_cfg = config.get("smc", {}) or {}
     smc_on = bool(smc_cfg.get("enabled", True))
     smc_tfs = set(smc_cfg.get("timeframes", ["1h", "4h", "日线"]))
+    smc_alert_tfs = set(smc_cfg.get("alert_timeframes", ["1h", "4h"]))
+    base_alert_tfs = set((config.get("alerts", {}) or {}).get(
+        "timeframes", ["1h", "4h"]))
     vp_cfg = config.get("volume_profile", {}) or {}
     vp_on = bool(vp_cfg.get("enabled", True))
     vp_tfs = set(vp_cfg.get("timeframes", ["1h", "4h", "日线"]))
@@ -1176,12 +1185,17 @@ def do_scan(
                     pass
             if not tfs:
                 continue
-            warns = compose_warns(sym, tfs)
+            # 日线只作为 4H 叠加背景, 不单独产生基础预警
+            warn_tfs = {tf: info for tf, info in tfs.items()
+                        if tf in base_alert_tfs}
+            warns = compose_warns(sym, warn_tfs)
             # SMC (FVG/OB) 区域事件 — 只描述价格行为, 不预测方向
             smc_warns = []
             for tf, info in tfs.items():
                 si = info.get("smc")
                 if not si:
+                    continue
+                if tf not in smc_alert_tfs:
                     continue
                 # 同一周期同一根 bar 只推一次 (扫描 5m 一轮, 1h/4h/日线 bar 不变)
                 bar_ts = info.get("last_ts")
