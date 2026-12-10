@@ -96,8 +96,9 @@ smc:
     max_zones: 40
 
 # 成交量分布 (HVN/LVN/POC) — 价格上的成交量聚集/真空
+# 2026-12-10 关闭: 订单流研究结论 — 量分布更适合入场时参考, 不适合持续监控
 volume_profile:
-  enabled: true
+  enabled: false
   timeframes: ["1h", "4h", "日线"]
   lookback: 200                      # 每周期回看 bar 数
   bins: 40

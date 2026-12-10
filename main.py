@@ -855,29 +855,30 @@ def _send_warning_chart(cache: KlineCache, sym: str,
         except Exception as e:
             logger.debug(f"SMC chart {sym}: {e}")
 
-        # ── 成交量分布 (HVN/LVN/POC) ──
+        # ── 成交量分布 (HVN/LVN/POC) — 可独立关闭 ──
         vp_chart = {}
-        try:
-            vp_cfg = (config or {}).get("volume_profile", {})
-            vp_item = (item or {}).get("vp") or {}
-            for ztf, zdf, vkey in (("1d", df1d_raw, "日线"),
-                                   ("4h", df4_raw, "4h"),
-                                   ("1h", d, "1h"),
-                                   ("15m", df15_raw, "15m")):
-                if zdf is None or len(zdf) < 20:
-                    continue
-                prof = vp_item.get(vkey)
-                if prof is None:
-                    prof = compute_volume_profile(
-                        zdf,
-                        lookback=int(vp_cfg.get("lookback", 200)),
-                        n_bins=int(vp_cfg.get("bins", 40)),
-                        hvn_pct=float(vp_cfg.get("hvn_pct", 70)),
-                        lvn_pct=float(vp_cfg.get("lvn_pct", 30)))
-                if prof:
-                    vp_chart[ztf] = prof
-        except Exception as e:
-            logger.debug(f"VP chart {sym}: {e}")
+        vp_cfg = (config or {}).get("volume_profile", {})
+        if vp_cfg.get("enabled", True):
+            try:
+                vp_item = (item or {}).get("vp") or {}
+                for ztf, zdf, vkey in (("1d", df1d_raw, "日线"),
+                                       ("4h", df4_raw, "4h"),
+                                       ("1h", d, "1h"),
+                                       ("15m", df15_raw, "15m")):
+                    if zdf is None or len(zdf) < 20:
+                        continue
+                    prof = vp_item.get(vkey)
+                    if prof is None:
+                        prof = compute_volume_profile(
+                            zdf,
+                            lookback=int(vp_cfg.get("lookback", 200)),
+                            n_bins=int(vp_cfg.get("bins", 40)),
+                            hvn_pct=float(vp_cfg.get("hvn_pct", 70)),
+                            lvn_pct=float(vp_cfg.get("lvn_pct", 30)))
+                    if prof:
+                        vp_chart[ztf] = prof
+            except Exception as e:
+                logger.debug(f"VP chart {sym}: {e}")
 
         path = make_chart(d, sym, tf, levels=levels,
                           alerts=alerts, bb=bb, ma60=ma60, info=info,
