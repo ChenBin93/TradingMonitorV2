@@ -207,6 +207,7 @@ def make_chart(
     vp: dict | None = None,
     show_daily: bool = True,
     daily_overlay: bool = True,
+    clean_lower: bool = True,
     out_dir: str = "/tmp/charts",
     n_bars: int = 48,
 ) -> str:
@@ -228,6 +229,7 @@ def make_chart(
     vp: 成交量分布 {"1d"/"4h"/"1h"/"15m": compute_volume_profile 返回值}
     show_daily: 是否单独显示日线 K 线面板 (false = 4H 全宽 + 日线关键位/SMC 叠加)
     daily_overlay: show_daily=false 时是否把日线关键位/SMC 区域叠到 4H 面板
+    clean_lower: 1H/15M 精简模式 (去回归线/道氏标记/大周期参考/预警箭头; 15M 去BB)
     n_bars: 每面板显示根数 (默认 48)
     """
     import matplotlib
@@ -562,7 +564,7 @@ def make_chart(
             ax.set_ylim(y0, y1)
 
     # 辅助: 画 SMC 订单区域 (FVG 点线 / OB 实线; 绿=多头区域, 红=空头区域)
-    def _draw_zones(ax, zlist):
+    def _draw_zones(ax, zlist, max_labels=3, skip_dead=False):
         try:
             from matplotlib.colors import to_rgba
         except Exception:
@@ -603,6 +605,8 @@ def make_chart(
             kind = z.get("kind", "OB")
             status = z.get("status", "")
             dead = status in ("filled", "broken")
+            if dead and skip_dead:
+                continue
             age = int(z.get("age") or 0)
             # 状态用"结构"区分 (只靠 alpha 在日线小面板里读不出来):
             #   失效 = 无填充 + 虚线边框; 老区域 = 淡填充 + 细实线; 活跃 = 填充 + 实线
@@ -623,8 +627,8 @@ def make_chart(
                 (x0, bottom), max(1, x1 - x0 + 1), top - bottom,
                 facecolor=face, edgecolor=edge, linewidth=lw,
                 linestyle=ls, zorder=1.2))
-            # 失效区域只留轮廓; 活跃区域最多标 3 个, 做纵向防碰撞
-            if dead or n_label >= 3:
+            # 失效区域只留轮廓; 活跃区域最多标 max_labels 个, 做纵向防碰撞
+            if dead or n_label >= max_labels:
                 continue
             # 标签放在区域中位 (与标签里的中位价对齐), 并夹在可见范围内
             ly = min(max((top + bottom) / 2.0, y0 + 0.02 * yspan),
@@ -705,6 +709,8 @@ def make_chart(
                 px = lv["price"]
                 side = lv.get("side", "")
                 band = lv.get("band") or 0.0
+                if clean_lower:
+                    band = 0.0
                 col = C_SUP if side == "support" else C_RES if side == "resistance" else C_LEVEL
                 # 位带区域: 浅色填充 (弱化, 不干扰K线)
                 if band > 0:
@@ -720,12 +726,19 @@ def make_chart(
                                    edgecolor=col, linewidth=0.4, alpha=0.8))
             else:
                 ax1.axhline(lv, color=C_LEVEL, linewidth=0.8, alpha=0.5, linestyle=":")
-    # 1H 主图: 最近 20 根线性回归线 + 道氏段高低点
-    _draw_regression(ax1, c, x, win=20)
-    _draw_dow_marks(ax1, (dow_marks or {}).get("1h", []))
-    _draw_zones(ax1, (zones or {}).get("1h", []))
-    # 1H 面板: 最近的大周期位 (虚线参考, 只叠加最近的 1-2 条)
-    if extra_1h:
+    # 1H 主图: 精简模式只留 K线/BB/关键位/活跃SMC/预警文字
+    if not clean_lower:
+        _draw_regression(ax1, c, x, win=20)
+        _draw_dow_marks(ax1, (dow_marks or {}).get("1h", []))
+    zone_1h = (zones or {}).get("1h", [])
+    if clean_lower:
+        zone_1h = [z for z in zone_1h
+                   if z.get("status") in ("fresh", "touched")][:2]
+    _draw_zones(ax1, zone_1h,
+                max_labels=1 if clean_lower else 3,
+                skip_dead=clean_lower)
+    # 1H 面板: 最近的大周期位 (虚线参考) — 精简模式不画
+    if extra_1h and not clean_lower:
         for lv in extra_1h:
             if isinstance(lv, dict):
                 px_e = lv["price"]
@@ -777,14 +790,17 @@ def make_chart(
                 (x15[i] - w15 / 2, min(o15[i], c15[i])), w15,
                 abs(c15[i] - o15[i]) or 1e-6,
                 facecolor=col15, edgecolor=col15, linewidth=0.35))
-        # 15M 布林带 + MA20 (全量历史计算, 尾部显示)
-        _draw_bb(ax15, c15_full, x15)
+        # 15M 布林带 + MA20 (精简模式去掉, 只留 K线/关键位/活跃SMC)
+        if not clean_lower:
+            _draw_bb(ax15, c15_full, x15)
         _draw_vp(ax15, (vp or {}).get("15m"), c15[-1])
         # 15M 关键位 (带 band)
         for lv in (levels_15m_chart or []):
             if isinstance(lv, dict):
                 px15 = lv["price"]
                 b15 = lv.get("band") or 0.0
+                if clean_lower:
+                    b15 = 0.0
                 col15 = C_SUP if lv.get("side") == "support" else C_RES
                 if b15 > 0:
                     ax15.axhspan(px15 - b15, px15 + b15, color=col15, alpha=0.05, linewidth=0)
@@ -796,11 +812,18 @@ def make_chart(
                                     edgecolor=col15, linewidth=0.3, alpha=0.8))
             else:
                 ax15.axhline(lv, color=C_LEVEL, linewidth=0.7, alpha=0.5, linestyle="--")
-        ax15.axhline(price_last, color=C_MA60, linewidth=0.7, alpha=0.4, linestyle=":")
-        _draw_regression(ax15, c15, x15, win=20)
-        _draw_dow_marks(ax15, (dow_marks or {}).get("15m", []))
-        _draw_zones(ax15, (zones or {}).get("15m", []))
-        _draw_extra(ax15, x15[-1], extra_15m, "↑")  # 最近大周期位参考
+        if not clean_lower:
+            ax15.axhline(price_last, color=C_MA60, linewidth=0.7, alpha=0.4, linestyle=":")
+            _draw_regression(ax15, c15, x15, win=20)
+            _draw_dow_marks(ax15, (dow_marks or {}).get("15m", []))
+        zone_15m = (zones or {}).get("15m", [])
+        if clean_lower:
+            zone_15m = [z for z in zone_15m
+                        if z.get("status") in ("fresh", "touched")][:1]
+        _draw_zones(ax15, zone_15m,
+                    max_labels=1, skip_dead=clean_lower)
+        if extra_15m and not clean_lower:
+            _draw_extra(ax15, x15[-1], extra_15m, "↑")  # 最近大周期位参考
         ax15.set_title(f"15M (最近 {len(d15)} 根)", color=C_DIM, fontsize=9, loc="left")
         ax15.set_ylabel("15M", color=C_TEXT, fontsize=8)
         # K线图横轴 = 距最新 K 线的根数
@@ -955,7 +978,7 @@ def make_chart(
     # 预警标注: 左上角文字 + K线图上当前价→目标位的竖线/箭头 + ATR 距离
     alert_pos = {"4h": 0, "1h": 0, "15m": 0}
 
-    def _draw_alert(ax, a, x_last, cur_px):
+    def _draw_alert(ax, a, x_last, cur_px, draw_arrow=True):
         icon = {"L1": "🔵", "L2": "⚡", "L3": "💥"}.get(a.get("level", "L2"), "")
         color = {"L1": "#5a9cf8", "L2": "#e6a23c", "L3": "#e15241"} \
             .get(a.get("level", "L2"), "#e6a23c")
@@ -971,7 +994,7 @@ def make_chart(
         # K线图上: 当前价 → 目标位 竖线 + 箭头 + 距离标注
         target = a.get("target")
         dist_atr = a.get("dist_atr")
-        if target is not None and dist_atr is not None and dist_atr < 10:
+        if draw_arrow and target is not None and dist_atr is not None and dist_atr < 10:
             ax.annotate(
                 "", xy=(x_last, target), xytext=(x_last, cur_px),
                 arrowprops=dict(arrowstyle="->", color=color, lw=1.2,
@@ -986,15 +1009,21 @@ def make_chart(
                     zorder=7)
 
     if alerts:
+        shown = {}
         for a in alerts:
             a_tf = a.get("tf", tf)
+            if clean_lower and a_tf in ("1h", "15m"):
+                if shown.get(a_tf, 0) >= 2:
+                    continue
+                shown[a_tf] = shown.get(a_tf, 0) + 1
             cur_px = a.get("cur", price_last)
+            draw_arrow = not (clean_lower and a_tf in ("1h", "15m"))
             if a_tf == "4h" and ax3 is not None:
                 _draw_alert(ax3, a, x4[-1], cur_px)
             elif a_tf == "15m" and ax15 is not None:
-                _draw_alert(ax15, a, x15[-1], cur_px)
+                _draw_alert(ax15, a, x15[-1], cur_px, draw_arrow=draw_arrow)
             else:
-                _draw_alert(ax1, a, x[-1], cur_px)  # 默认 1H 主图
+                _draw_alert(ax1, a, x[-1], cur_px, draw_arrow=draw_arrow)  # 默认 1H 主图
 
     fig.savefig(path, dpi=110, bbox_inches="tight", facecolor=C_BG)
     plt.close(fig)

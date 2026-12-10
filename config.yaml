@@ -69,6 +69,7 @@ account:
 chart:
   show_daily_panel: false            # false=4H 全宽, 日线只做叠加
   daily_overlay: true                # 把日线关键位/SMC区域叠到 4H 面板
+  clean_lower_panels: true           # 1H/15M 精简: 去回归线/道氏/大周期参考/预警箭头; 15M 去BB
 
 # 基础预警周期 (日线只做 4H 叠加, 不单独报警)
 alerts:

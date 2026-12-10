@@ -689,6 +689,7 @@ def _send_warning_chart(cache: KlineCache, sym: str,
         chart_cfg = (config or {}).get("chart", {})
         show_daily = bool(chart_cfg.get("show_daily_panel", True))
         daily_overlay = bool(chart_cfg.get("daily_overlay", True))
+        clean_lower = bool(chart_cfg.get("clean_lower_panels", True))
         if not show_daily and daily_overlay:
             extra_4h = []  # 由日线叠加层负责, 避免重复
 
@@ -896,7 +897,8 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                           extra_1h=extra_1h,
                           dow_marks=dow_marks, zones=zones_chart,
                           vp=vp_chart, show_daily=show_daily,
-                          daily_overlay=daily_overlay)
+                          daily_overlay=daily_overlay,
+                          clean_lower=clean_lower)
         if path:
             return sym, path
     except Exception as e:
