@@ -63,6 +63,14 @@ class KlineCache:
             sym_ts = self._last_update.setdefault(symbol, {})
             sym_ts[timeframe] = time.time()
 
+    def retain(self, symbols: set):
+        """只保留指定标的数据 (每日换池后清理内存)"""
+        with self._lock:
+            for sym in list(self._data):
+                if sym not in symbols:
+                    self._data.pop(sym, None)
+                    self._last_update.pop(sym, None)
+
     def reset(self, symbol: str, timeframe: str):
         """清空某 symbol/tf 缓存 (WS 重连后全量重建用)"""
         with self._lock:
@@ -343,6 +351,15 @@ class OKXClient:
             base = inst_id.replace("-USD-SWAP", "")
             return f"{base}/USD:{base}"
         return inst_id
+
+    async def resubscribe(self, symbols: list[str]):
+        """切换订阅标的: 关闭当前 WS, 读循环会用新列表重连"""
+        self._symbols = symbols
+        if self._ws:
+            try:
+                await self._ws.close()
+            except Exception:
+                pass
 
     async def ws_close(self):
         self._running = False

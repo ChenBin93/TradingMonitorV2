@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""每日全市场 RS 选池 (OKX USDT 永续, 仅币)
+
+流程:
+  1. 取 OKX USDT 永续按 24h 成交额前 N (默认 250), 排除股票/金属代币
+  2. 每个标的拉 300 根 1H 收盘 (约 12 天)
+  3. 波动归一 RS: 对 BTC 超额 + 对同类等权篮子抗跌
+  4. 选多头/空头各 20, 写入 data/universe.json (每天一次)
+
+限速: OKX 行情接口约 20 次/秒, 内部节流 0.05s/次。
+"""
+import json
+import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+
+import pandas as pd
+
+from relative_strength import compute_rs_groups, select_universe, asset_class
+
+POOL_PATH = os.path.join("data", "universe.json")
+
+_RATE_LOCK = threading.Lock()
+_RATE_LAST = [0.0]
+
+
+def _throttle(min_interval=0.05):
+    with _RATE_LOCK:
+        dt = time.time() - _RATE_LAST[0]
+        if dt < min_interval:
+            time.sleep(min_interval - dt)
+        _RATE_LAST[0] = time.time()
+
+
+def all_candidates(okx, n=250):
+    """按成交额取前 N 个 USDT 永续, 只留币"""
+    top = okx.get_top_symbols(n)
+    out = [s for s in top if asset_class(s) == "crypto"]
+    if "BTC/USDT:USDT" not in out:
+        out.append("BTC/USDT:USDT")
+    return out
+
+
+def fetch_closes(okx, symbols, limit=300, workers=6):
+    """并发拉 1H 收盘 → {symbol: Series}"""
+    out = {}
+
+    def _one(sym):
+        try:
+            _throttle()
+            bars = okx.fetch_ohlcv(sym, "1h", limit)
+            if len(bars) < 200:
+                return None
+            idx = pd.DatetimeIndex([b["timestamp"] for b in bars])
+            return sym, pd.Series([b["close"] for b in bars], index=idx)
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for r in ex.map(_one, symbols):
+            if r is not None:
+                out[r[0]] = r[1]
+    return out
+
+
+REF_SYMBOLS = {"btc": "BTC/USDT:USDT"}
+
+
+def spot_bases(okx):
+    """OKX 有 USDT 现货的币种 — 代币化股票/商品只有永续, 没有现货"""
+    try:
+        markets = okx._exchange.load_markets()
+    except Exception:
+        return set()
+    return {s.split("/")[0] for s, m in markets.items()
+            if m.get("spot") and m.get("quote") == "USDT"
+            and m.get("active", True)}
+
+
+def corr_to_btc(closes, sym):
+    r = closes.get(sym)
+    b = closes.get(REF_SYMBOLS["btc"])
+    if r is None or b is None:
+        return None
+    j = pd.concat([r.pct_change(), b.pct_change()], axis=1).dropna()
+    if len(j) < 100:
+        return None
+    return float(j.corr().iloc[0, 1])
+
+
+def classify_crypto(closes, sym, spots):
+    """显式名单 → 现货存在 → 与 BTC 相关性
+
+    代币化股票在 OKX 只有永续、没有 USDT 现货, 且与 BTC 相关性低。
+    """
+    base = sym.split("/")[0]
+    if asset_class(sym) != "crypto":
+        return "other"
+    if base in spots:
+        return "crypto"
+    c = corr_to_btc(closes, sym)
+    if c is not None and c >= 0.6:
+        return "crypto"
+    return "other"
+
+
+def screen(okx, config):
+    """执行一次全市场筛选, 返回池子 dict"""
+    cfg = (config or {}).get("universe") or {}
+    n = int(cfg.get("scan_n", 250))
+    bench = cfg.get("bench", "BTC/USDT:USDT")
+    syms = all_candidates(okx, n)
+    extra = set(cfg.get("exclude") or [])
+    syms = [s for s in syms if s not in extra]
+    closes = fetch_closes(okx, syms, int(cfg.get("bars", 300)),
+                          int(cfg.get("workers", 6)))
+    if not closes:
+        raise RuntimeError("screener: no closes fetched")
+    # 只保留币: 显式名单 + 相关性分类
+    spots = spot_bases(okx)
+    crypto = {s: c for s, c in closes.items()
+              if classify_crypto(closes, s, spots) == "crypto"}
+    if bench in closes:
+        crypto[bench] = closes[bench]
+    if len(crypto) < 10:
+        raise RuntimeError(f"screener: too few crypto ({len(crypto)})")
+    rs = compute_rs_groups(crypto, benches={"crypto": bench})
+    pools = select_universe(rs, int(cfg.get("long_n", 20)),
+                            int(cfg.get("short_n", 20)),
+                            exclude={bench, *extra})
+    return {
+        "date": datetime.utcnow().strftime("%Y-%m-%d"),
+        "long": sorted(pools["long"]),
+        "short": sorted(pools["short"]),
+        "scanned": len(rs),
+        "generated_at": datetime.utcnow().isoformat(timespec="seconds"),
+    }
+
+
+def save_pool(pool, path=POOL_PATH):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(pool, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def load_pool(path=POOL_PATH):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def pool_symbols(pool):
+    if not pool:
+        return []
+    return sorted(set(pool.get("long") or []) | set(pool.get("short") or []))

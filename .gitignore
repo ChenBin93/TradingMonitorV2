@@ -4,6 +4,7 @@ __pycache__/
 .env
 secrets.yaml
 data/*.db
+data/universe.json
 data/tune_*.json
 data/review_cards.json
 data/events_cache/
@@ -15,8 +16,10 @@ docs/SCENARIO_*.md
 docs/MULTIPLIER_*.md
 
 # sqlite WAL 临时文件
-data/*.db-shm
-data/*.db-wal
+data/*.db
+data/universe.json-shm
+data/*.db
+data/universe.json-wal
 logs/*.out
 research/TSaM.pdf
 live_trader/secrets_*.yaml

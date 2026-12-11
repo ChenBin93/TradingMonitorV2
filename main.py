@@ -1255,6 +1255,17 @@ def _refresh_universe(symbols, cache, config, rs_map=None):
     today = datetime.utcnow().date()
     if _RS_UNIVERSE.get("date") == today and _RS_UNIVERSE.get("long"):
         return _RS_UNIVERSE
+    # 优先用每日全市场筛选结果 (data/universe.json)
+    try:
+        import screener as _scr
+        p = _scr.load_pool()
+        if p and p.get("date") == today.strftime("%Y-%m-%d") and p.get("long"):
+            _RS_UNIVERSE.update({"date": today,
+                                 "long": set(p["long"]),
+                                 "short": set(p["short"])})
+            return _RS_UNIVERSE
+    except Exception:
+        pass
     if rs_map is None:
         rs_map = _compute_rs_map(symbols, cache, config)
     if not rs_map:
@@ -2727,6 +2738,27 @@ async def async_main():
     )
 
     symbols = get_symbols(okx, config)
+    pool_date = None
+    uni_cfg = config.get("universe") or {}
+    if uni_cfg.get("enabled", True):
+        try:
+            import screener as _scr
+            pool = _scr.load_pool()
+            today_s = datetime.utcnow().strftime("%Y-%m-%d")
+            if not pool or pool.get("date") != today_s or not pool.get("long"):
+                pool = await asyncio.get_event_loop().run_in_executor(
+                    None, _scr.screen, okx, config)
+                _scr.save_pool(pool)
+            pool_syms = _scr.pool_symbols(pool)
+            if pool_syms:
+                symbols = pool_syms
+                pool_date = pool.get("date")
+                logger.info(f"Universe pool {pool.get('date')}: "
+                            f"{len(pool.get('long') or [])} long / "
+                            f"{len(pool.get('short') or [])} short, "
+                            f"{pool.get('scanned', 0)} scanned")
+        except Exception as e:
+            logger.warning(f"Universe screen failed, fallback watchlist: {e}")
     active_symbols = _active_symbols(symbols)
     timeframes = config["timeframes"]
     logger.info(f"Monitoring {len(symbols)} symbols x {len(timeframes)} timeframes")
@@ -2825,6 +2857,26 @@ async def async_main():
         scan_count += 1
         scan_start = _bj_now()
         try:
+            # 每日 UTC 00:00 后重新选池
+            if uni_cfg.get("enabled", True):
+                today_s = datetime.utcnow().strftime("%Y-%m-%d")
+                if today_s != pool_date:
+                    try:
+                        import screener as _scr
+                        new_pool = await asyncio.get_event_loop().run_in_executor(
+                            None, _scr.screen, okx, config)
+                        _scr.save_pool(new_pool)
+                        new_syms = _scr.pool_symbols(new_pool)
+                        if set(new_syms) != set(symbols):
+                            symbols = new_syms
+                            cache.retain(set(symbols))
+                            await _parallel_prefill(okx, symbols, timeframes,
+                                                    cache, limit=500)
+                            await okx.resubscribe(symbols)
+                            logger.info(f"Universe switched: {len(symbols)} symbols")
+                        pool_date = new_pool.get("date")
+                    except Exception as e:
+                        logger.warning(f"Daily screen failed: {e}")
             active_symbols = _active_symbols(symbols)
             if len(active_symbols) < len(symbols):
                 logger.debug(f"Off-market hours: {len(symbols) - len(active_symbols)} US stocks skipped")

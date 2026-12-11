@@ -78,6 +78,10 @@ universe:
   enabled: true
   long_n: 20
   short_n: 20
+  scan_n: 250        # 从 OKX USDT 永续按成交额取前 N 个 (仅币)
+  bars: 300          # 每标的拉取的 1H 根数
+  workers: 6
+  bench: BTC/USDT:USDT
 
 # 标的层质量: 双基准相对强弱 (BTC + 等权篮子), 1D/3D/7D/14D
 relative_strength:
