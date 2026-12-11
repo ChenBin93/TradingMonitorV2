@@ -50,5 +50,18 @@ def start_health_server(port: int = 8080, checks: dict | None = None):
                 self.end_headers()
         def log_message(self, *args): pass
 
-    t = threading.Thread(target=lambda: socketserver.TCPServer(("", port), H).serve_forever(), daemon=True)
-    t.start()
+    class _Srv(socketserver.ThreadingTCPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    try:
+        srv = _Srv(("", port), H)
+    except OSError as e:
+        # 端口被占用/未释放时不阻塞主循环, 只记录
+        try:
+            from loguru import logger
+            logger.warning(f"health server bind {port} failed: {e}")
+        except Exception:
+            pass
+        return
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
