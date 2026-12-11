@@ -93,10 +93,28 @@ def _collect_events(smc_info, tf):
 
 
 # ── 单行绘制 ─────────────────────────────────────────────────
+def _prune(items, atr, price, max_n, max_atr):
+    """按离现价距离裁剪标注: 超距离丢弃, 再取最近 N 个"""
+    out = []
+    for it in items or []:
+        try:
+            p = it.get("price")
+            if p is None:
+                p = (float(it["top"]) + float(it["bottom"])) / 2
+            d = abs(float(p) - price) / atr if atr > 0 else 0.0
+        except (KeyError, TypeError, ValueError):
+            continue
+        if d > max_atr:
+            continue
+        out.append((d, it))
+    out.sort(key=lambda t: t[0])
+    return [it for _, it in out[:max_n]]
+
+
 def _draw_row(axL, axR, df, tf, atr, n_bars=48,
               levels=None, zones=None, context_levels=None,
               context_zones=None, events=None, vol_mult=2.0,
-              ref_price=None):
+              ref_price=None, max_levels=3):
     d0 = df.copy()
     if "timestamp" in d0.columns:
         d0 = d0.set_index("timestamp")
@@ -112,7 +130,21 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
     x = np.arange(len(d))
     price = float(ref_price) if ref_price is not None else float(c[-1])
 
+    # 标注密度控制: 本周期位最多 max_levels 个;
+    # setup 主/备区域始终保留, 其余区域只留 2 ATR 内最近 2 个;
+    # 大周期上下文位 2 个, 区域 1 个
+    def _is_setup(z):
+        return str(z.get("label", "")).startswith(("主", "备"))
+
+    setup_z = [z for z in (zones or []) if _is_setup(z)][:2]
+    other_z = [z for z in (zones or []) if not _is_setup(z)]
+    levels = _prune(levels, atr, price, max_levels, 3.0)
+    zones = setup_z + _prune(other_z, atr, price, 2, 2.0)
+    context_levels = _prune(context_levels, atr, price, 2, 2.5)
+    context_zones = _prune(context_zones, atr, price, 1, 2.5)
+
     lo, hi = float(np.nanmin(l)), float(np.nanmax(h))
+    cand_lo, cand_hi = lo, hi
     near = 2.5 * atr if atr > 0 else (hi - lo) * 2
 
     def _near(p):
@@ -122,10 +154,20 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
         p = float(lv["price"])
         if _near(p):
             lo, hi = min(lo, p), max(hi, p)
+    far_setup = []
     for z in (zones or []) + (context_zones or []):
         if z.get("top") is None or z.get("bottom") is None:
             continue
         mid = (float(z["top"]) + float(z["bottom"])) / 2
+        if _is_setup(z) and not _near(mid):
+            # 远处 setup 区域: 纳入纵轴会压扁 K 线, 改在角落提示
+            nlo = min(lo, float(z["bottom"]))
+            nhi = max(hi, float(z["top"]))
+            if (cand_hi - cand_lo) / max(nhi - nlo, 1e-9) >= 0.5:
+                lo, hi = nlo, nhi
+            else:
+                far_setup.append(z)
+            continue
         if _near(mid):
             lo, hi = min(lo, float(z["bottom"])), max(hi, float(z["top"]))
     pad = max((hi - lo) * 0.04, atr * 0.2 if atr > 0 else 0)
@@ -150,20 +192,11 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
         _draw_ladder_level(axL, lv, "own", lo, hi)
 
     # 标签统一防碰撞: 单列, 垂直错开; 距离合并进标签
+    def _pre(item):
+        t = str(item.get("tf", ""))
+        return "" if t.upper() == str(tf).upper() else t
+
     labels = []
-    for z, role in all_z:
-        try:
-            y = (float(z["top"]) + float(z["bottom"])) / 2
-        except (KeyError, TypeError, ValueError):
-            continue
-        if y < lo or y > hi:
-            continue
-        col = C_SUP if z.get("side") == "bullish" else C_RES
-        tf = z.get("tf", "")
-        st = {"fresh": "新", "touched": "触", "filled": "填",
-              "broken": "破"}.get(z.get("status"), "")
-        labels.append((y, f"{tf}{z.get('label', 'SMC')}"
-                          f"{('·' + st) if st else ''}", col, _px(y)))
     for lv in (context_levels or []):
         try:
             p = float(lv["price"])
@@ -172,9 +205,8 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
         if p < lo or p > hi:
             continue
         col = C_DAILY
-        dist = abs(p - price) / atr if atr > 0 else 0
-        labels.append((p, f"{lv.get('tf', '')}{lv.get('label', '位')} "
-                          f"{_px(p)} ({dist:.1f}ATR)", col, _px(p)))
+        labels.append((p, f"{_pre(lv)}{lv.get('label', '位')} {_px(p)}",
+                       col, _px(p)))
     for lv in (levels or []):
         try:
             p = float(lv["price"])
@@ -183,17 +215,31 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
         if p < lo or p > hi:
             continue
         col = C_SUP if lv.get("side") == "support" else C_RES
-        dist = abs(p - price) / atr if atr > 0 else 0
-        labels.append((p, f"{lv.get('tf', '')}{lv.get('label', '位')} "
-                          f"{_px(p)} ({dist:.1f}ATR)", col, _px(p)))
+        labels.append((p, f"{_pre(lv)}{lv.get('label', '位')} {_px(p)}",
+                       col, _px(p)))
+    # 与现价几乎同价的位不再单独标注 (白线 + 现价签已足够)
+    labels = [t for t in labels
+              if atr <= 0 or abs(t[0] - price) > 0.15 * atr]
     _place_labels(axL, labels, lo, hi)
 
     axL.axhline(price, color="#ffffff", linewidth=1.0, alpha=0.8, zorder=6)
-    axL.text(0.72, price, f"● 现价 {_px(price)}", color="#ffffff",
-             fontsize=8.5, va="center", ha="center", fontweight="bold",
+    axL.text(0.985, price, f"● 现价 {_px(price)}", color="#ffffff",
+             fontsize=8.5, va="center", ha="right", fontweight="bold",
              zorder=8, bbox=dict(boxstyle="round,pad=0.12",
                                  facecolor="#262b38", edgecolor="#ffffff",
                                  linewidth=0.4, alpha=0.9))
+
+    # 远处 setup 区域: 纵轴装不下时, 在顶部角落折叠提示
+    corner_y = 0.995
+    for z in sorted(far_setup, key=lambda x: -float(x.get("top", 0)))[:2]:
+        top, bottom = float(z["top"]), float(z["bottom"])
+        dist = (top - price) / atr if atr > 0 else 0
+        axL.text(0.98, corner_y,
+                 f"{z.get('label', '区域')} {_px(bottom)}–{_px(top)} "
+                 f"↑ ({dist:.1f}ATR)",
+                 color=C_RES, fontsize=6.5, va="top", ha="right",
+                 transform=axL.transAxes, alpha=0.95)
+        corner_y -= 0.055
 
     # 超出可见范围的上下文位: 上方/下方各最多 1 个, 放角落
     above = [lv for lv in (context_levels or [])
@@ -202,7 +248,7 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
              if float(lv["price"]) < lo]
     for lv, y, arrow in (
             (min(above, key=lambda x: float(x["price"])) if above else None,
-             0.96, "↑"),
+             corner_y if far_setup else 0.96, "↑"),
             (max(below, key=lambda x: float(x["price"])) if below else None,
              0.04, "↓")):
         if lv is None:
@@ -285,21 +331,12 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
         lambda t, _p: f"-{int(len(d) - 1 - t)}" if t < len(d) - 1 else "0"))
 
 
-def _place_labels(ax, labels, lo, hi, x=0.02, gap_frac=0.04):
-    """左栏标签按真实价格放置; 重叠时保留一个, 其余降级为右端价格签"""
+def _place_labels(ax, labels, lo, hi, x=0.02, gap_frac=0.045):
+    """左栏标签按真实价格放置; 重叠时只保留优先级更高的一个"""
     yspan = max(hi - lo, 1e-9)
     placed: list[float] = []
-    fallback: list[float] = []
     for y, text, col, short in sorted(labels, key=lambda t: -t[0]):
         if any(abs(y - p) < gap_frac * yspan for p in placed):
-            if short and not any(abs(y - p) < gap_frac * yspan
-                                 for p in fallback):
-                fallback.append(y)
-                ax.text(0.985, y, short, color=col, fontsize=6.2,
-                        va="center", ha="right", zorder=5, clip_on=True,
-                        bbox=dict(boxstyle="round,pad=0.06",
-                                  facecolor="#262b38", edgecolor="none",
-                                  alpha=0.78))
             continue
         placed.append(y)
         ax.text(x, y, text, color=col, fontsize=6.5, va="center",
@@ -384,6 +421,17 @@ def _draw_right_zone(ax, z, alpha, base=0, n_show=48):
             linestyle=ls, alpha=ea, zorder=1.1)
     ax.plot([x0, x0], [bottom, top], color=col, linewidth=1.2,
             alpha=0.8 if alpha >= 0.07 else 0.45, zorder=1.1)
+    # 区域名直接写在色带内 (左端), 不占左栏标签位
+    label = z.get("label")
+    if label:
+        st = {"fresh": "新", "touched": "触", "filled": "填",
+              "broken": "破"}.get(z.get("status"), "")
+        ax.text(x0 + 0.8, (top + bottom) / 2,
+                f"{label}{('·' + st) if st else ''}",
+                color=col, fontsize=5.8, ha="left", va="center",
+                zorder=2.4, clip_on=True, alpha=0.95,
+                bbox=dict(boxstyle="round,pad=0.06", facecolor=C_BG,
+                          edgecolor="none", alpha=0.55))
 
 
 def _draw_right_level(ax, lv, role, lo, hi):
@@ -453,7 +501,8 @@ def make_ladder_panel(panels, symbol, out_path, header="", footer="",
         _draw_row(axL, axR, p["df"], p.get("tf", ""), p.get("atr", 0.0),
                   n_bars, p.get("levels"), p.get("zones"),
                   p.get("context_levels"), p.get("context_zones"),
-                  p.get("events"), vol_mult, ref_price=ref_price)
+                  p.get("events"), vol_mult, ref_price=ref_price,
+                  max_levels=p.get("max_levels", 3))
         axR.set_ylabel(p.get("tf", "").upper(), color=C_TEXT, fontsize=8)
     if header:
         fig.text(0.01, 0.985, header, color=C_TEXT, fontsize=10,

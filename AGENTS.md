@@ -39,6 +39,7 @@ live_trader（`--mode paper` 默认；`okx` 模式会真实下单）：
 - SMC 订单区域（FVG/OB）：`smc.py`（因果检测 + 触碰/拒绝/穿透状态）→ `do_scan` 追加预警 → `chart.py` 区域矩形。定义与配置见 `docs/SMC_MONITORING.md`，开关在 `config.yaml` 的 `smc` 段。描述性监控，不作方向/edge 结论。
 - 成交量分布（HVN/LVN/POC/VAH-VAL）：`volume_profile.py`（向量化，尾部 lookback，窗口因果）→ `do_scan` 追加行为预警 → `chart.py` 叠加；SMC 区域与 HVN/LVN 重叠时打 `叠HVN`/`LVN` 标签。见 `docs/VOLUME_PROFILE_MONITORING.md`，开关在 `config.yaml` 的 `volume_profile` 段。**不是逐笔订单流**。**2026-12-10 起默认关闭**（`enabled: false`）：量分布只作入场参考，不做持续监控；代码/测试保留可恢复。
 - 图表布局（2026-12-11）：默认 `chart.style: ladder` — 一图三行（4H/1H/15M），每行左“价格大纲”+右 K 线，行内共用价格轴，共用一个顶部状态栏/底部事件栏；每行最多 3 条事件；不画成交量，放量 K 线用黄点标（≥2x）。`chart.style: classic` 回退旧四面板图。基础预警 `alerts.timeframes: ["1h","4h"]`、SMC `alert_timeframes: ["1h","4h"]`，日线只作背景不单独报警。
+- 图表降噪（`chart_ladder.py`）：每行关键位按离现价距离裁剪（本周期 ≤3 个/3ATR，大周期上下文 ≤2 个/2.5ATR）；非 setup 区域只留 2 ATR 内最近 2 个；区域名写在色带内，不占左栏；15M 行只画 setup 主/备区域 + 本周期位，不叠加 1H/日线；远处 setup 区域不拉大纵轴（K 线至少占面板 50%），改在角落提示。
 - 分类型关键位（`level_model.py`）：swing 结构位（确认 pivot）、reaction 反应位（≥2 触、间隔>4 根）、time 时间位（前日/前周 high/low）；swing 落在 OB ±0.2 ATR 内合并为 swing+OB；报警侧按同价/同向合并跨周期与结构+反应，图面再合并同价标签并限 5 条/面板。
 - 背景层（`bias_model.py`）：默认顺 1H 结构趋势；进入 4H/1D 关键区域后暂停 1H 顺势，等 1H 明确反转（收盘破 swing ±0.2ATR + 下一根 hold + 新反向 pivot）；4H 为 range 时向 1D 要方向；1H 已与 HTF 同向则 `HTF_aligned`，逆 HTF 才等 `HTF_reversal_confirmed`；1D 区域优先；时间位不算 HTF 区域。输出 `item["background"]` 的 bias/bias_source/decision/zone。
 - 区域选择（`setup_model.py`）：只选与 bias 同向、4 ATR 内、宽度 ≤3 ATR 的活跃区域；结构+OB/FVG > 结构+反应 > 纯 OB/FVG > 纯反应（2 触反应位只在没有结构/OB 时当主区域）；主区域先按距离，备选为同侧更外侧；时间位只做 confluence。输出 `item["setup"]` 的主/备选。

@@ -975,6 +975,24 @@ def _send_warning_chart(cache: KlineCache, sym: str,
             atr15 = (float(_atr_series(df15_raw)[-1])
                      if df15_raw is not None and len(df15_raw) > 1 else 0.0)
             smc_item = (item or {}).get("smc") or {}
+            st = (item or {}).get("setup") or {}
+            main_z = st.get("main")
+            alt_z = st.get("alternate")
+
+            def _setup_zns(z, tag):
+                """setup 主/备选区域 -> 图表区域 (贯穿可见窗口)"""
+                if not z:
+                    return []
+                return [{
+                    "top": float(z["top"]), "bottom": float(z["bottom"]),
+                    "side": ("bullish" if z.get("side") == "support"
+                             else "bearish"),
+                    "label": f"{tag} {z.get('label', '区域')}",
+                    "kind": z.get("kind", "OB"),
+                    "status": "", "tf": "15M",
+                    "created_at": 0,
+                }]
+
             panels = []
             if df4_raw is not None and len(df4_raw) >= 20:
                 panels.append({
@@ -995,12 +1013,19 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                     "events": _collect_events(smc_item.get("1h"), "1H"),
                 })
             if df15_raw is not None and len(df15_raw) >= 20:
+                # 15M 是执行面板: 只画 setup 主/备选区域 + 本周期结构位,
+                # 不叠加 1H/日线上下文, 避免标注堆叠
+                lv15 = [x for x in _lvl(levels_15m_chart, "15M")
+                        if x.get("kind") != "time"]
+                zones15 = (_setup_zns(main_z, "主") + _setup_zns(alt_z, "备")
+                           or _zns(zones_chart.get("15m"), "15M"))
                 panels.append({
                     "tf": "15M", "df": df15_raw, "atr": atr15,
-                    "levels": _lvl(levels_15m_chart, "15M"),
-                    "zones": _zns(zones_chart.get("15m"), "15M"),
-                    "context_levels": _lvl(levels, "1H"),
-                    "context_zones": _zns(zones_chart.get("1h"), "1H", 1),
+                    "levels": lv15,
+                    "zones": zones15,
+                    "context_levels": [],
+                    "context_zones": [],
+                    "max_levels": 2,
                     "events": _collect_events(smc_item.get("15m"), "15M"),
                 })
             dow_item = (item or {}).get("dow") or {}
@@ -1028,9 +1053,6 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                          f"·{_ZONE_STATE_CN.get(z.get('state'), '')}")
             bias_cn = _BIAS_CN.get(bg.get("bias"), bg.get("bias", "—"))
             dec_cn = _DEC_CN.get(bg.get("decision"), bg.get("decision", "—"))
-            st = (item or {}).get("setup") or {}
-            main_z = st.get("main")
-            alt_z = st.get("alternate")
 
             def _zone_s(tag, z):
                 if not z:
