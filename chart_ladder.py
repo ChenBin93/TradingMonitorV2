@@ -366,6 +366,9 @@ def _draw_right_zone(ax, z, alpha, base=0, n_show=48):
     ax.add_patch(Rectangle(
         (x0, bottom), max(1, x1 - x0 + 1), top - bottom,
         facecolor=col, alpha=alpha, edgecolor="none", zorder=0.3))
+    # 起点竖线: 低 alpha 下也能看出区域从哪根 K 开始
+    ax.plot([x0, x0], [bottom, top], color=col, linewidth=1.2,
+            alpha=0.8 if alpha >= 0.07 else 0.45, zorder=1.1)
 
 
 def _draw_right_level(ax, lv, role, lo, hi):
