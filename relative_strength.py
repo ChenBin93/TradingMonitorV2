@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 from dataclasses import dataclass
 
 
@@ -94,3 +95,185 @@ def compute_rs(
         results[sym].rs_level = level
 
     return results
+
+
+# ── 标的层质量: 双基准相对强弱 (BTC + 等权篮子) ─────────────
+DEFAULT_HORIZONS = (24, 72, 168, 336)      # 1D / 3D / 7D / 14D (1H bars)
+DEFAULT_WEIGHTS = (0.4, 0.2, 0.2, 0.2)     # IBD 式: 最近一档权重翻倍
+
+
+def divergence(mom_pct, asym_pct):
+    """方向强度 vs 抗跌性: 区分“真强”与“只是跟涨”"""
+    if mom_pct >= 60 and asym_pct >= 60:
+        return "真强"
+    if mom_pct >= 60 and asym_pct <= 40:
+        return "跟涨"
+    if asym_pct >= 60 and mom_pct <= 40:
+        return "抗跌"
+    if mom_pct <= 40 and asym_pct <= 40:
+        return "双弱"
+    return "中性"
+
+
+def _hret(c, h):
+    if len(c) <= h:
+        return np.nan
+    prev = c[-1 - h]
+    if not np.isfinite(prev) or prev <= 0:
+        return np.nan
+    return float(c[-1] / prev - 1.0)
+
+
+def _weighted_excess(c, bench_c, horizons, weights):
+    """多周期加权超额收益; 缺失周期按剩余权重归一"""
+    num = den = 0.0
+    for h, w in zip(horizons, weights):
+        rs, rb = _hret(c, h), _hret(bench_c, h)
+        if not (np.isfinite(rs) and np.isfinite(rb)):
+            continue
+        num += w * (rs - rb)
+        den += w
+    if den <= 0:
+        return np.nan
+    return num / den
+
+
+def _resid_and_capture(c, bench_c, window=168):
+    """残差动量 (剥离 beta) + 上下捕获率"""
+    n = min(len(c), len(bench_c), window + 1)
+    if n < 40:
+        return np.nan, np.nan, np.nan, np.nan
+    cs = np.asarray(c[-n:], float)
+    cb = np.asarray(bench_c[-n:], float)
+    rs = np.diff(cs) / cs[:-1]
+    rb = np.diff(cb) / cb[:-1]
+    ok = np.isfinite(rs) & np.isfinite(rb)
+    rs, rb = rs[ok], rb[ok]
+    if len(rs) < 30:
+        return np.nan, np.nan, np.nan, np.nan
+    var = float(np.var(rb))
+    beta = float(np.cov(rs, rb, bias=True)[0, 1] / var) if var > 0 else 1.0
+    resid = rs - beta * rb
+    sd = float(np.std(resid))
+    # t 统计量式归一: 均值漂移相对残差波动的显著性
+    resid_mom = (float(np.mean(resid) * np.sqrt(len(resid)) / sd)
+                 if sd > 1e-12 else 0.0)
+    up = rb > 0
+    dn = rb < 0
+    up_cap = (float(np.mean(rs[up]) / np.mean(rb[up]))
+              if up.sum() >= 5 and abs(np.mean(rb[up])) > 1e-12 else np.nan)
+    dn_cap = (float(np.mean(rs[dn]) / np.mean(rb[dn]))
+              if dn.sum() >= 5 and abs(np.mean(rb[dn])) > 1e-12 else np.nan)
+    return resid_mom, up_cap, dn_cap, beta
+
+
+def compute_market_rs(closes, bench="BTC/USDT:USDT",
+                      horizons=DEFAULT_HORIZONS, weights=DEFAULT_WEIGHTS,
+                      resid_window=168, min_cols=5):
+    """双基准相对强弱
+
+    对 BTC: 多周期加权超额收益 + 残差动量 (方向强度)
+    对等权篮子: 上下捕获率 (抗跌性)
+    注: 两个基准的"超额收益"横截面排序必然相同 (只差常数),
+        所以分歧只能来自不同度量。
+
+    closes: {symbol: pd.Series(close, index=timestamp)}
+    返回 {symbol: {mom_pct, excess, resid, resid_pct, asym, asym_pct,
+                   up, down, beta, div}}
+    """
+    if not closes:
+        return {}
+    mat = pd.DataFrame(closes).sort_index().tail(900).ffill(limit=2)
+    mat = mat.dropna(axis=1, thresh=max(200, len(mat) // 2))
+    if mat.shape[1] < min_cols:
+        return {}
+    rets = mat.pct_change()
+    ew_ret = rets.mean(axis=1, skipna=True).fillna(0.0)
+    ew_idx = (1.0 + ew_ret).cumprod()
+    if bench not in mat.columns:
+        return {}
+    btc_v = mat[bench].to_numpy(float)
+    ew_v = ew_idx.to_numpy(float)
+
+    raw = {}
+    for sym in mat.columns:
+        c = mat[sym].to_numpy(float)
+        if np.isfinite(c).sum() < min(len(c), 400):
+            continue
+        e_btc = _weighted_excess(c, btc_v, horizons, weights)
+        resid, up_b, down_b, beta = _resid_and_capture(c, btc_v, resid_window)
+        _, up_ew, down_ew, _ = _resid_and_capture(c, ew_v, resid_window)
+        asym = (up_ew - down_ew
+                if np.isfinite(up_ew) and np.isfinite(down_ew) else np.nan)
+        raw[sym] = {"excess": e_btc, "resid": resid, "beta": beta,
+                    "up": up_ew, "down": down_ew, "asym": asym,
+                    "up_btc": up_b, "down_btc": down_b}
+    if len(raw) < min_cols:
+        return {}
+
+    def _pct(key):
+        vals = {s: v[key] for s, v in raw.items() if np.isfinite(v[key])}
+        arr = np.array(list(vals.values()))
+        return {s: 100.0 * float((arr < v).sum()) / max(len(arr) - 1, 1)
+                for s, v in vals.items()}
+
+    p_mom, p_res, p_asym = (_pct("excess"), _pct("resid"), _pct("asym"))
+    out = {}
+    for sym, v in raw.items():
+        if not all(sym in d for d in (p_mom, p_res, p_asym)):
+            continue
+        out[sym] = {
+            "mom_pct": round(p_mom[sym], 1),
+            "resid_pct": round(p_res[sym], 1),
+            "asym_pct": round(p_asym[sym], 1),
+            "excess": round(float(v["excess"]) * 100, 2)
+            if np.isfinite(v["excess"]) else None,
+            "resid": round(float(v["resid"]), 2)
+            if np.isfinite(v["resid"]) else None,
+            "beta": round(float(v["beta"]), 2)
+            if np.isfinite(v["beta"]) else None,
+            "up": round(float(v["up"]), 2) if np.isfinite(v["up"]) else None,
+            "down": round(float(v["down"]), 2)
+            if np.isfinite(v["down"]) else None,
+            "asym": round(float(v["asym"]), 2)
+            if np.isfinite(v["asym"]) else None,
+            "div": divergence(p_mom[sym], p_asym[sym]),
+        }
+    return out
+
+
+# 资产分类: 相对强弱只在同类内比较 (币 vs BTC, 股 vs SPY, 金属 vs XAU)
+METAL_SYMBOLS = {"XAU", "XAG", "XPT", "XPD", "XCU"}
+EQUITY_SYMBOLS = {
+    "NVDA", "TSLA", "QQQ", "SPY", "INTC", "MU", "AMD", "GOOGL", "RKLB",
+    "ORCL", "WDC", "AAPL", "MRVL", "TSM", "HOOD", "PLTR", "META", "MSFT",
+    "AMZN", "EWY", "NFLX", "COIN", "MSTR",
+}
+DEFAULT_BENCH = {"crypto": "BTC/USDT:USDT",
+                 "equity": "SPY/USDT:USDT",
+                 "metal": "XAU/USDT:USDT"}
+
+
+def asset_class(symbol):
+    ticker = str(symbol).split("/")[0].split(":")[0].upper()
+    if ticker in METAL_SYMBOLS:
+        return "metal"
+    if ticker in EQUITY_SYMBOLS:
+        return "equity"
+    return "crypto"
+
+
+def compute_rs_groups(closes, benches=None, min_cols=3, **kwargs):
+    """按资产类别分别计算相对强弱, 再合并"""
+    groups = {}
+    for sym in closes:
+        groups.setdefault(asset_class(sym), []).append(sym)
+    out = {}
+    for grp, syms in groups.items():
+        sub = {s: closes[s] for s in syms}
+        bench = (benches or {}).get(grp) or DEFAULT_BENCH.get(grp)
+        if bench not in sub:
+            bench = next(iter(sub))
+        out.update(compute_market_rs(
+            sub, bench=bench, min_cols=min(min_cols, len(sub)), **kwargs))
+    return out

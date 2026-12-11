@@ -21,7 +21,7 @@ from utils import setup_logging, start_health_server, fmt_price
 from support_resistance import find_swing_levels, find_recent_extremes, get_nearest_levels
 from volume_profile import compute_volume_profile, get_nearest_nodes, vp_events
 from market_state import compute_market_state, scene_of, SCENE_WR, SCENE_BOOST
-from relative_strength import compute_rs
+from relative_strength import compute_rs, compute_rs_groups
 from smc import analyze as smc_analyze
 from level_model import (swing_levels, reaction_zones, time_levels,
                          merge_swing_ob)
@@ -1113,11 +1113,16 @@ def _send_warning_chart(cache: KlineCache, sym: str,
             setup_s = _zone_s("主", main_z)
             if alt_z:
                 setup_s += f"  |  {_zone_s('备', alt_z)}"
+            rs = (item or {}).get("rs") or {}
+            rs_s = ""
+            if rs.get("mom_pct") is not None:
+                rs_s = (f"  |  RS {rs['mom_pct']:.0f}"
+                        f"/{rs.get('asym_pct', 0):.0f} {rs.get('div', '')}")
             header = (f"{short} {_px(hdr_price)}  |  "
                       f"方向 {bias_cn}({bg.get('bias_source', '—')})  |  "
                       f"1H{_TREND_CN.get(b1, b1)} / "
                       f"4H{_TREND_CN.get(b4, b4)} / "
-                      f"1D{_TREND_CN.get(bd, bd)}\n"
+                      f"1D{_TREND_CN.get(bd, bd)}{rs_s}\n"
                       f"区域 {zdesc}  |  决策 {dec_cn}\n"
                       f"{setup_s}")
             all_ev = []
@@ -1207,6 +1212,23 @@ def _opportunity_score(item: dict) -> dict:
     """机会分 (0-100) — 五维: 方向/区质/就位/RR/时效 (见 setup_model.score)"""
     return score_setup(item.get("background") or {},
                        item.get("setup") or {})
+
+
+def _compute_rs_map(symbols, cache, config):
+    """双基准相对强弱 (BTC + 等权篮子), 每轮扫描算一次"""
+    cfg = (config or {}).get("relative_strength") or {}
+    if not cfg.get("enabled", True):
+        return {}
+    closes = {}
+    for sym in symbols:
+        df = cache.get_df(sym, "1h")
+        if df is None or len(df) < 200:
+            continue
+        d = df.sort_values("timestamp").drop_duplicates("timestamp", keep="last")
+        closes[sym] = d.set_index("timestamp")["close"]
+    if len(closes) < 5:
+        return {}
+    return compute_rs_groups(closes, benches=cfg.get("benches"))
 
 
 def _select_pushes(warnings, max_per_side=5):
@@ -1550,6 +1572,13 @@ def do_scan(
     vp_cfg = config.get("volume_profile", {}) or {}
     vp_on = bool(vp_cfg.get("enabled", True))
     vp_tfs = set(vp_cfg.get("timeframes", ["1h", "4h", "日线"]))
+
+    # 标的层质量: 双基准相对强弱 (每轮一次)
+    rs_map = {}
+    try:
+        rs_map = _compute_rs_map(symbols, cache, config)
+    except Exception as e:
+        logger.debug(f"rs map: {e}")
 
     def _clean_df(df):
         """防御: 时间戳排序 + 去重 (KlineCache 曾有乱序/重复污染) — 返回 (df, dup_count, last_ts)"""
@@ -1906,6 +1935,7 @@ def do_scan(
                                if info.get("vp")},
                         "background": bg,
                         "setup": setup,
+                        "rs": rs_map.get(sym) or {},
                         "diag": diag}
                 item["score"] = _opportunity_score(item)
                 warnings[sym] = item
@@ -2807,12 +2837,16 @@ async def async_main():
                     src = (r["item"].get("background") or {}).get(
                         "bias_source", "")
                     icon = {"A": "🔥", "B": "⚡"}.get(r["grade"], "")
+                    rs = r["item"].get("rs") or {}
+                    rs_s = (f" RS{rs['mom_pct']:.0f}/{rs.get('asym_pct', 0):.0f}"
+                            f" {rs.get('div', '')}"
+                            if rs.get("mom_pct") is not None else "")
                     return (f"{r['grade']} {r['score']:.0f} {icon} "
                             f"{r['item']['_short']} {side_cn}({src}) "
                             f"{m.get('tf', '')} "
                             f"{_px(float(m['bottom']))}-{_px(float(m['top']))} "
                             f"{_SETUP_STATE_CN.get(m.get('state'), '')} "
-                            f"RR{(m.get('rr') or 0):.1f}"
+                            f"RR{(m.get('rr') or 0):.1f}{rs_s}"
                             f"{_pos_ref(r['sym'])}")
 
                 for r in picked:

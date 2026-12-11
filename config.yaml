@@ -73,9 +73,15 @@ chart:
   clean_lower_panels: true           # classic 模式: 1H/15M 精简
 
 # 基础预警周期 (日线只做 4H 叠加, 不单独报警)
+# 标的层质量: 双基准相对强弱 (BTC + 等权篮子), 1D/3D/7D/14D
+relative_strength:
+  enabled: true
+  # 同类内比较: crypto→BTC / equity→SPY / metal→XAU (可用 benches 覆盖)
+  # benches:
+  #   crypto: BTC/USDT:USDT
+
 alerts:
-  timeframes: ["1h", "4h"]
-  # 背景/setup 过滤: 只推与 bias 同向、且落在主/备区域附近的预警
+  timeframes: ["1h", "4h"]  # 背景/setup 过滤: 只推与 bias 同向、且落在主/备区域附近的预警
   setup_filter:
     enabled: true
     require_zone: true      # 无可用区域时不推方向性预警
