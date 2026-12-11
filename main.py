@@ -1,4 +1,5 @@
 import asyncio
+import os
 import signal
 import threading
 import time
@@ -15,6 +16,7 @@ from indicators import compute as compute_indicators
 from signals import SIGNALS, SignalState, get_direction, get_regime, is_compressing, check_warnings, check_brewing
 from notify import Feishu
 from chart import make_chart
+from chart_ladder import make_ladder_panel, _collect_events
 from utils import setup_logging, start_health_server, fmt_price
 from support_resistance import find_swing_levels, find_recent_extremes, get_nearest_levels
 from volume_profile import compute_volume_profile, get_nearest_nodes, vp_events
@@ -886,19 +888,95 @@ def _send_warning_chart(cache: KlineCache, sym: str,
             except Exception as e:
                 logger.debug(f"VP chart {sym}: {e}")
 
-        path = make_chart(d, sym, tf, levels=levels,
-                          alerts=alerts, bb=bb, ma60=ma60, info=info,
-                          df_1d=df1d_raw, levels_1d_chart=levels_1d_chart,
-                          extra_1d=extra_1d,
-                          df_15m=df15_raw, levels_15m_chart=levels_15m_chart,
-                          extra_15m=extra_15m,
-                          df_4h=df4_raw, levels_4h_chart=levels_4h_chart,
-                          extra_4h=extra_4h,
-                          extra_1h=extra_1h,
-                          dow_marks=dow_marks, zones=zones_chart,
-                          vp=vp_chart, show_daily=show_daily,
-                          daily_overlay=daily_overlay,
-                          clean_lower=clean_lower)
+        path = ""
+        style = (chart_cfg or {}).get("style", "ladder")
+        if style == "ladder":
+            # ── 新形态: 一图三行 (左大纲 + 右K线) ──
+            def _lvl(src, label):
+                return [{"price": x["price"], "side": x.get("side", ""),
+                         "tf": label,
+                         "label": "支撑" if x.get("side") == "support" else "阻力"}
+                        for x in (src or [])]
+
+            def _zns(src, label, n=2):
+                return [{**z, "tf": label} for z in (src or [])
+                        if z.get("status") in ("fresh", "touched")][:n]
+
+            atr4 = (float(_atr_series(df4_raw)[-1])
+                    if df4_raw is not None and len(df4_raw) > 1 else 0.0)
+            atr15 = (float(_atr_series(df15_raw)[-1])
+                     if df15_raw is not None and len(df15_raw) > 1 else 0.0)
+            smc_item = (item or {}).get("smc") or {}
+            panels = []
+            if df4_raw is not None and len(df4_raw) >= 20:
+                panels.append({
+                    "tf": "4H", "df": df4_raw, "atr": atr4,
+                    "levels": _lvl(levels_4h_chart, "4H"),
+                    "zones": _zns(zones_chart.get("4h"), "4H"),
+                    "context_levels": _lvl(levels_1d_chart, "日线"),
+                    "context_zones": _zns(zones_chart.get("1d"), "日线", 1),
+                    "events": _collect_events(smc_item.get("4h"), "4H"),
+                })
+            if d is not None and len(d) >= 20:
+                panels.append({
+                    "tf": "1H", "df": d, "atr": float(atr[-1]),
+                    "levels": _lvl(levels, "1H"),
+                    "zones": _zns(zones_chart.get("1h"), "1H"),
+                    "context_levels": _lvl(levels_4h_chart, "4H"),
+                    "context_zones": _zns(zones_chart.get("4h"), "4H", 1),
+                    "events": _collect_events(smc_item.get("1h"), "1H"),
+                })
+            if df15_raw is not None and len(df15_raw) >= 20:
+                panels.append({
+                    "tf": "15M", "df": df15_raw, "atr": atr15,
+                    "levels": _lvl(levels_15m_chart, "15M"),
+                    "zones": _zns(zones_chart.get("15m"), "15M"),
+                    "context_levels": _lvl(levels, "1H"),
+                    "context_zones": _zns(zones_chart.get("1h"), "1H", 1),
+                    "events": _collect_events(smc_item.get("15m"), "15M"),
+                })
+            dow_item = (item or {}).get("dow") or {}
+            seg = {"up": "↑", "down": "↓"}.get(dow_item.get("seg_dir"), "—")
+            if dow_item.get("seg_age") is not None:
+                seg += f"{dow_item['seg_age']}根"
+            stat1 = ((item or {}).get("stats") or {}).get("1h") or {}
+            short = sym.replace("-USDT-SWAP", "/USDT").split(":")[0]
+            # 现价用最细周期的最新收盘, 避免三行/顶部价格不一致
+            hdr_price = price_now
+            for _df in (df15_raw, d, df4_raw):
+                if _df is not None and len(_df):
+                    hdr_price = float(_df["close"].iloc[-1])
+                    break
+            header = (f"{short} {fmt_price(hdr_price, atr_now)}  |  4H {seg}  |  "
+                      f"1H {stat1.get('label', '—')}  |  日线"
+                      f"{(item or {}).get('cons') or '—'}")
+            all_ev = []
+            for p in panels:
+                all_ev += p.get("events") or []
+            all_ev.sort(key=lambda e: {"L3": 0, "L2": 1, "L1": 2}.get(
+                e.get("level"), 9))
+            footer = ("  |  ".join(f"{e['level']} {e['desc'][:36]}"
+                                   for e in all_ev[:3])
+                      or "无活跃 SMC 事件（结构图）")
+            out_path = os.path.join(
+                "/tmp/charts",
+                f"{sym.replace('/', '_').replace(':', '_')}_ladder.png")
+            path = make_ladder_panel(panels, sym, out_path,
+                                     header=header, footer=footer)
+        else:
+            path = make_chart(d, sym, tf, levels=levels,
+                              alerts=alerts, bb=bb, ma60=ma60, info=info,
+                              df_1d=df1d_raw, levels_1d_chart=levels_1d_chart,
+                              extra_1d=extra_1d,
+                              df_15m=df15_raw, levels_15m_chart=levels_15m_chart,
+                              extra_15m=extra_15m,
+                              df_4h=df4_raw, levels_4h_chart=levels_4h_chart,
+                              extra_4h=extra_4h,
+                              extra_1h=extra_1h,
+                              dow_marks=dow_marks, zones=zones_chart,
+                              vp=vp_chart, show_daily=show_daily,
+                              daily_overlay=daily_overlay,
+                              clean_lower=clean_lower)
         if path:
             return sym, path
     except Exception as e:

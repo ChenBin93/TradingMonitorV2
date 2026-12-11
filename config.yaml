@@ -67,9 +67,10 @@ account:
   leverage: 10
 # 图表布局
 chart:
-  show_daily_panel: false            # false=4H 全宽, 日线只做叠加
-  daily_overlay: true                # 把日线关键位/SMC区域叠到 4H 面板
-  clean_lower_panels: true           # 1H/15M 精简: 去回归线/道氏/大周期参考/预警箭头; 15M 去BB
+  style: ladder                     # ladder=左大纲+右K线单图三行; classic=旧四面板
+  show_daily_panel: false            # classic 模式: false=4H 全宽, 日线只做叠加
+  daily_overlay: true                # classic 模式: 日线关键位/SMC叠到 4H
+  clean_lower_panels: true           # classic 模式: 1H/15M 精简
 
 # 基础预警周期 (日线只做 4H 叠加, 不单独报警)
 alerts:

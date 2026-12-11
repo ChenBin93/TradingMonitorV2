@@ -135,10 +135,26 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
     axL.set_xlim(0, 1)
     axL.set_ylim(lo, hi)
     axL.axis("off")
-    for z in (context_zones or []):
-        _draw_ladder_zone(axL, z, "ctx")
-    for z in (zones or []):
-        _draw_ladder_zone(axL, z, "own")
+    # 区域标签做纵向防碰撞 (同一价位附近多个区域时错开)
+    all_z = [(z, "ctx") for z in (context_zones or [])]
+    all_z += [(z, "own") for z in (zones or [])]
+    all_z.sort(key=lambda x: (float(x[0].get("top", 0))
+                              + float(x[0].get("bottom", 0))) / 2)
+    placed_z: list[float] = []
+    yspan = max(hi - lo, 1e-9)
+    for z, role in all_z:
+        try:
+            mid_z = (float(z["top"]) + float(z["bottom"])) / 2
+        except (KeyError, TypeError, ValueError):
+            continue
+        ly = mid_z
+        for _ in range(4):
+            if all(abs(ly - p) >= 0.035 * yspan for p in placed_z):
+                break
+            ly += 0.04 * yspan
+        ly = min(max(ly, lo + 0.02 * yspan), hi - 0.02 * yspan)
+        placed_z.append(ly)
+        _draw_ladder_zone(axL, z, role, label_y=ly)
     for lv in (context_levels or []):
         _draw_ladder_level(axL, lv, price, atr, "ctx", lo, hi)
     for lv in (levels or []):
@@ -146,7 +162,7 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
 
     axL.axhline(price, color="#ffffff", linewidth=1.0, alpha=0.8, zorder=6)
     axL.text(0.02, price, f"● 现价 {_px(price)}", color="#ffffff",
-             fontsize=8.5, va="bottom", ha="left", fontweight="bold",
+             fontsize=8.5, va="center", ha="left", fontweight="bold",
              zorder=7, bbox=dict(boxstyle="round,pad=0.12",
                                  facecolor="#262b38", edgecolor="#ffffff",
                                  linewidth=0.4, alpha=0.9))
@@ -234,7 +250,7 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
         lambda t, _p: f"-{int(len(d) - 1 - t)}" if t < len(d) - 1 else "0"))
 
 
-def _draw_ladder_zone(ax, z, role):
+def _draw_ladder_zone(ax, z, role, label_y=None):
     try:
         top, bottom = float(z["top"]), float(z["bottom"])
     except (KeyError, TypeError, ValueError):
@@ -247,7 +263,7 @@ def _draw_ladder_zone(ax, z, role):
     tf = z.get("tf", "")
     st = {"fresh": "新", "touched": "触", "filled": "填",
           "broken": "破"}.get(z.get("status"), "")
-    ax.text(0.02, (top + bottom) / 2,
+    ax.text(0.02, (top + bottom) / 2 if label_y is None else label_y,
             f"{tf} {z.get('label', 'SMC')}{('·' + st) if st else ''}",
             color=col, fontsize=7, va="center", ha="left", zorder=5,
             clip_on=True,
