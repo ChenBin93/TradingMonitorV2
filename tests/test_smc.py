@@ -220,6 +220,18 @@ def test_smc_vp_confluence_tag():
     assert len(ev) == 1 and "叠HVN" in ev[0]["desc"]
 
 
+def test_ob_origin_modes():
+    o = np.array([10, 10, 10, 10, 10, 10], float)
+    c = np.array([10, 10, 9, 9.5, 10, 12], float)
+    h = np.array([10.5, 10.5, 10.2, 10.1, 10.4, 12.5], float)
+    l = np.array([9.5, 9.5, 9.0, 9.4, 9.8, 11.0], float)
+    assert smc._ob_origin(o, c, h, l, 5, 5, True, "leg_extreme") == 2
+    assert smc._ob_origin(o, c, h, l, 5, 5, True, "last_opposite") == 3
+    # 锚定 swing low (index 4) 后回找反向 K: 3
+    assert smc._ob_origin(o, c, h, l, 5, 5, True, "leg_extreme",
+                          anchor=4) == 3
+
+
 def test_ob_delayed_displacement_confirmation():
     # 第一次 BOS 位移不足时不消费 swing; 后续 bar 位移够了再确认 OB
     df = pd.concat([_ob_df(), mk([[111, 125, 110, 124]])], ignore_index=True)

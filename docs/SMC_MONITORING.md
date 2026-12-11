@@ -22,6 +22,8 @@ K 线时间戳 = bar 开盘；只用已收盘 bar。
 2. 收盘突破最近一个已确认 swing high/low → BOS（结构突破）
 3. 回找突破前 `lookback` 根内最后一根反向 K 线：
    - 多头 OB = 最后一根阴线；空头 OB = 最后一根阳线
+   - `origin_mode: last_opposite` = BOS 前最后一根反向 K；
+   - `origin_mode: leg_extreme` = 以腿起点（最近确认的 swing low/high）为锚，回找该锚点及之前的最后一根反向 K，更接近“整段位移的起点/订单块”。
 4. 区域默认取该 K 线 `high-low`（`use_body: true` 时取实体）
 5. 位移过滤：突破段幅度 ≥ `min_disp_atr`；区域宽度 ≤ `max_zone_atr`
 

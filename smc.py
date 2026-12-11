@@ -50,6 +50,7 @@ DEFAULTS = {
         "max_zone_atr": 3.0,
         "max_swing_age": 120,
         "use_body": False,
+        "origin_mode": "last_opposite",
         "max_zones": 40,
     },
 }
@@ -222,6 +223,39 @@ def _last_opposite(o, c, b, lookback, bullish):
     return None
 
 
+def _ob_origin(o, c, h, l, b, lookback, bullish, mode="last_opposite",
+               anchor=None):
+    """OB 反向 K 线的取法
+
+    last_opposite: BOS 前最后一根反向 K 线 (严格 ICT 常见口径)
+    leg_extreme:   以腿起点 (最近确认 swing low/high) 为锚, 回找那根反向 K
+                   (更接近"整段位移的起点/订单块")
+    """
+    if mode != "leg_extreme":
+        return _last_opposite(o, c, b, lookback, bullish)
+    start = max(0, b - lookback)
+    if bullish:
+        if anchor is not None:
+            start = max(0, min(start, int(anchor)))
+            j0 = int(anchor)
+        else:
+            j0 = int(np.argmin(l[start:b + 1])) + start
+        for j in range(j0, start - 1, -1):
+            if c[j] < o[j]:
+                return j
+        return None
+    else:
+        if anchor is not None:
+            start = max(0, min(start, int(anchor)))
+            j0 = int(anchor)
+        else:
+            j0 = int(np.argmax(h[start:b + 1])) + start
+        for j in range(j0, start - 1, -1):
+            if c[j] > o[j]:
+                return j
+        return None
+
+
 def detect_ob(df, atr, cfg=None):
     """订单块检测 — 最近 swing 被收盘突破后, 回找最后一根反向 K 线"""
     c = _cfg(cfg, "ob")
@@ -254,7 +288,9 @@ def detect_ob(df, atr, cfg=None):
         if (act_hi is not None
                 and b - act_hi[0] <= int(c["max_swing_age"])
                 and cc[b] > act_hi[1]):
-            j = _last_opposite(o, cc, b, int(c["lookback"]), True)
+            j = _ob_origin(o, cc, h, l, b, int(c["lookback"]), True,
+                           c.get("origin_mode", "last_opposite"),
+                           anchor=(act_lo[0] if act_lo is not None else None))
             made = False
             if j is not None:
                 zl, zh = (min(o[j], cc[j]), max(o[j], cc[j])) if c["use_body"] \
@@ -280,7 +316,9 @@ def detect_ob(df, atr, cfg=None):
         if (act_lo is not None
                 and b - act_lo[0] <= int(c["max_swing_age"])
                 and cc[b] < act_lo[1]):
-            j = _last_opposite(o, cc, b, int(c["lookback"]), False)
+            j = _ob_origin(o, cc, h, l, b, int(c["lookback"]), False,
+                           c.get("origin_mode", "last_opposite"),
+                           anchor=(act_hi[0] if act_hi is not None else None))
             made = False
             if j is not None:
                 zl, zh = (min(o[j], cc[j]), max(o[j], cc[j])) if c["use_body"] \
