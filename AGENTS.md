@@ -45,7 +45,7 @@ live_trader（`--mode paper` 默认；`okx` 模式会真实下单）：
 - 区域选择（`setup_model.py`）：只选与 bias 同向、4 ATR 内、宽度 ≤3 ATR 的活跃区域；结构+OB/FVG > 结构+反应 > 纯 OB/FVG > 纯反应（2 触反应位只在没有结构/OB 时当主区域）；主区域先按距离，备选为同侧更外侧；时间位只做 confluence。输出 `item["setup"]` 的主/备选。
 - 推送过滤（`config.yaml` 的 `alerts.setup_filter`，`setup_model.filter_warns`）：只推与 `bias` 同向、且落在 setup 主/备区域 ±0.6 ATR 内的预警；主/备都还是 `armed` 时不报；背景中性只留 L3/结构穿透；无方向的状态类预警（布林/量能）丢弃；价格首次进入主区域单独推一条“进入区域”（`_SETUP_STATE` 去重）。被过滤事件仍可在图上看到。
 - 机会分与排序（`setup_model.score` / `main._select_pushes`）：方向 25%（bias 来源/decision/三周期同向）+ 区域质量 25%（结构+OB 最高）+ 就位 20%（inside/approaching）+ RR 20%（目标=下一个反向 HTF 位/区域，`_attach_rr`）+ 时效 10%；A≥75 / B≥60 / C≥45 / D；`armed` 封顶 C，RR<1 封顶 B、RR<0.5 封顶 C。推送门槛：A 全推、B 仅 `inside`；多空各 ≤5 张图（`feishu_image.max_per_side`）；L3 穿透只作文本附注。
-- 标的层质量（`relative_strength.py`，`item["rs"]`）：按资产类别分别比较（币 vs BTC、股 vs SPY、金属 vs XAU）；对基准算 1D/3D/7D/14D 加权超额（`mom_pct`）与残差动量（`resid_pct`），对同类等权篮子算上下捕获率差（`asym_pct`，抗跌性）；`div` 分 真强/跟涨/抗跌/双弱。方向对齐分 `dir_score`：多头 0.5×mom+0.5×asym，空头 0.35×(100−mom)+0.65×(100−asym)，`verdict` 分 有利/中性/不利。**只展示，暂不进评分**——需先用历史库验证同 pattern 下的分层胜率。
+- 标的层质量（`relative_strength.py`，`item["rs"]`）：按资产类别分别比较（币 vs BTC、股 vs SPY、金属 vs XAU）；所有收益先按自身波动归一（`z = 收益/(σ·√h)`，避免高波动标的天然排前），再对基准算 1D/3D/7D/14D 加权超额（`mom_pct`）与残差动量（`resid_pct`），对同类等权篮子算上下捕获率差（`asym_pct`，抗跌性）；`div` 分 真强/跟涨/抗跌/双弱。方向对齐分 `dir_score`：多头 0.5×mom+0.5×asym，空头 0.35×(100−mom)+0.65×(100−asym)，`verdict` 分 有利/中性/不利。**只展示，暂不进评分**——需先用历史库验证同 pattern 下的分层胜率。
 - 推送节奏：每 5 分钟扫描；只在状态变化（等待→接近 L1、接近→区内 L2）或区域内新事件时推；`armed` 等待区每小时一条摘要（`alerts.watch_digest_minutes`），不带图。
 - 加信号：在 `signals.py` 写 `_check_*` 并在 `SIGNALS` 注册；富化标记集中在 `_enrich_alert`。
 - `config.yaml` 管自选/指标参数/持仓监控（`position.enabled` 默认 false，需 OKX API key）。

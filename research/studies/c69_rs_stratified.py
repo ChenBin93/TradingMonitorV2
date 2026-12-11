@@ -121,21 +121,25 @@ def rr_matrices(closes, bench, P):
         return None, None
     rets = mat.pct_change()
     btc = mat[bench]
+    # 波动归一 (与生产一致)
+    vol = rets.rolling(168, min_periods=60).std().replace(0, np.nan)
+    bvol = vol[bench]
     excess = None
     for h, w in zip(P["rs_horizons"], P["rs_weights"]):
-        rs = mat.shift(h) / mat - 1.0
-        rb = btc.shift(h) / btc - 1.0
-        e = rs.sub(rb, axis=0) * w
+        rz = (mat / mat.shift(h) - 1.0).div(vol * np.sqrt(h))
+        bz = (btc / btc.shift(h) - 1.0) / (bvol * np.sqrt(h))
+        e = rz.sub(bz, axis=0) * w
         excess = e if excess is None else excess + e
     mom_pct = excess.rank(axis=1, pct=True) * 100.0
 
-    rb1 = rets[bench]
-    up = rb1 > 0
-    dn = rb1 < 0
-    rs_up = rets.where(up, 0.0).rolling(P["asym_window"]).sum()
-    rb_up = rb1.where(up, 0.0).rolling(P["asym_window"]).sum()
-    rs_dn = rets.where(dn, 0.0).rolling(P["asym_window"]).sum()
-    rb_dn = rb1.where(dn, 0.0).rolling(P["asym_window"]).sum()
+    z = rets.div(vol)
+    zb = z[bench]
+    up = rets[bench] > 0
+    dn = rets[bench] < 0
+    rs_up = z.where(up, 0.0).rolling(P["asym_window"]).sum()
+    rb_up = zb.where(up, 0.0).rolling(P["asym_window"]).sum()
+    rs_dn = z.where(dn, 0.0).rolling(P["asym_window"]).sum()
+    rb_dn = zb.where(dn, 0.0).rolling(P["asym_window"]).sum()
     up_cap = rs_up.div(rb_up, axis=0)
     dn_cap = rs_dn.div(rb_dn, axis=0)
     asym = up_cap - dn_cap

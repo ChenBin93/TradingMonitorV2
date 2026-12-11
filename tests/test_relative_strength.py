@@ -25,8 +25,8 @@ def _closes(n=900, seed=0):
     b = b + rng.normal(0, 0.0005, n)
     closes = {"BTC/USDT:USDT": pd.Series((1 + b).cumprod() * 40000,
                                          index=idx)}
-    closes["STRONG"] = pd.Series(_mk(b, 1.6, 0.4, 0.0002), index=idx)
-    closes["WEAK"] = pd.Series(_mk(b, 0.4, 1.6, -0.0002), index=idx)
+    closes["STRONG"] = pd.Series(_mk(b, 1.2, 0.8, 0.0005), index=idx)
+    closes["WEAK"] = pd.Series(_mk(b, 0.8, 1.2, -0.0005), index=idx)
     closes["FLAT"] = pd.Series(_mk(b, 1.0, 1.0), index=idx)
     for i in range(5):
         closes[f"R{i}"] = pd.Series(
@@ -39,8 +39,8 @@ def test_percentile_and_capture_order():
     out = rsm.compute_market_rs(_closes())
     s, w, f = out["STRONG"], out["WEAK"], out["FLAT"]
     assert s["mom_pct"] > f["mom_pct"] > w["mom_pct"]
-    assert s["up"] > 1.0 and s["down"] < 1.0 and s["asym"] > 0
-    assert w["up"] < 1.0 and w["down"] > 1.0 and w["asym"] < 0
+    assert s["up"] > s["down"] and s["asym_pct"] > w["asym_pct"]
+    assert w["up"] < w["down"]
     assert s["resid"] > 0 > w["resid"]
     assert s["asym_pct"] > w["asym_pct"]
 
@@ -86,3 +86,23 @@ def test_verdict_thresholds():
     assert rsm.verdict(50) == "中性"
     assert rsm.verdict(20) == "不利"
     assert rsm.verdict(None) == ""
+
+
+def test_vol_normalization_removes_high_vol_bias():
+    """同样跟随大盘, 3 倍波动不应因绝对涨幅大而排前"""
+    n = 900
+    rng = np.random.default_rng(7)
+    idx = pd.date_range("2026-01-01", periods=n, freq="h")
+    b = np.sign(np.sin(np.arange(n) / 7.0)) * 0.004
+    b = b + rng.normal(0, 0.0003, n)
+    closes = {"BTC/USDT:USDT": pd.Series((1 + b).cumprod() * 40000,
+                                         index=idx)}
+    closes["HIGH"] = pd.Series((1 + 3 * b).cumprod() * 100, index=idx)
+    closes["LOW"] = pd.Series((1 + 1 * b).cumprod() * 100, index=idx)
+    for i in range(5):
+        closes[f"R{i}"] = pd.Series((1 + b * (1 + i * 0.1)).cumprod() * 100,
+                                    index=idx)
+    out = rsm.compute_market_rs(closes)
+    # 归一后超额 z 应几乎相同; 原始口径下 HIGH 会是 LOW 的 3 倍
+    assert abs(out["HIGH"]["excess"] - out["LOW"]["excess"]) < 0.2
+    assert out["HIGH"]["beta"] > 2.5 and out["LOW"]["beta"] < 1.5

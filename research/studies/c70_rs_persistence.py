@@ -45,19 +45,26 @@ def rs_frame(closes, bench):
         return None
     rets = mat.pct_change()
     btc = mat[bench]
+    # 波动归一 (与生产 relative_strength 一致): z = 收益 / (σ·√h)
+    vol = rets.rolling(30, min_periods=15).std().replace(0, np.nan)
+    bvol = vol[bench]
     excess = None
     for h, w in zip(P["rs_horizons"], P["rs_weights"]):
-        e = (mat.shift(h) / mat - 1.0).sub(btc.shift(h) / btc - 1.0, axis=0) * w
+        rz = (mat / mat.shift(h) - 1.0).div(vol * np.sqrt(h))
+        bz = (btc / btc.shift(h) - 1.0) / (bvol * np.sqrt(h))
+        e = rz.sub(bz, axis=0) * w
         excess = e if excess is None else excess + e
     mom_pct = excess.rank(axis=1, pct=True) * 100.0
 
+    z = rets.div(vol)
+    zb = z[bench]
     up = rets[bench] > 0
     dn = rets[bench] < 0
     w = P["asym_window"]
-    up_cap = (rets.where(up, 0.0).rolling(w).sum()
-              .div(btc.where(up, 0.0).rolling(w).sum(), axis=0))
-    dn_cap = (rets.where(dn, 0.0).rolling(w).sum()
-              .div(btc.where(dn, 0.0).rolling(w).sum(), axis=0))
+    up_cap = (z.where(up, 0.0).rolling(w).sum()
+              .div(zb.where(up, 0.0).rolling(w).sum(), axis=0))
+    dn_cap = (z.where(dn, 0.0).rolling(w).sum()
+              .div(zb.where(dn, 0.0).rolling(w).sum(), axis=0))
     asym_pct = (up_cap - dn_cap).rank(axis=1, pct=True) * 100.0
 
     # 残差动量: 滚动 beta 剥离后, 残差均值/残差波动

@@ -169,74 +169,103 @@ def _resid_and_capture(c, bench_c, window=168):
 
 def compute_market_rs(closes, bench="BTC/USDT:USDT",
                       horizons=DEFAULT_HORIZONS, weights=DEFAULT_WEIGHTS,
-                      resid_window=168, min_cols=5):
-    """双基准相对强弱
+                      resid_window=168, asym_window=168, vol_window=168,
+                      min_cols=5):
+    """波动归一的双基准相对强弱
 
-    对 BTC: 多周期加权超额收益 + 残差动量 (方向强度)
-    对等权篮子: 上下捕获率 (抗跌性)
-    注: 两个基准的"超额收益"横截面排序必然相同 (只差常数),
-        所以分歧只能来自不同度量。
+    所有收益先除以标的自身波动 (z = 收益 / (σ·√h)), 再比较:
+      - 对基准: 多周期加权超额 z              → mom_pct (方向强度)
+      - 对同类等权篮子: 上下捕获率差 (z 计)   → asym_pct (抗跌性)
+    这样同样跟随大盘时, 高波动标的不会仅因绝对涨幅大而排前。
+    另附残差动量 resid_pct (不进 dir_score)。
 
     closes: {symbol: pd.Series(close, index=timestamp)}
-    返回 {symbol: {mom_pct, excess, resid, resid_pct, asym, asym_pct,
-                   up, down, beta, div}}
     """
     if not closes:
         return {}
     mat = pd.DataFrame(closes).sort_index().tail(900).ffill(limit=2)
     mat = mat.dropna(axis=1, thresh=max(200, len(mat) // 2))
-    if mat.shape[1] < min_cols:
+    if mat.shape[1] < min_cols or bench not in mat.columns:
         return {}
     rets = mat.pct_change()
-    ew_ret = rets.mean(axis=1, skipna=True).fillna(0.0)
-    ew_idx = (1.0 + ew_ret).cumprod()
-    if bench not in mat.columns:
-        return {}
-    btc_v = mat[bench].to_numpy(float)
-    ew_v = ew_idx.to_numpy(float)
+    vol = rets.rolling(vol_window, min_periods=max(20, vol_window // 3)).std()
+    vol = vol.replace(0, np.nan)
+    btc = mat[bench]
+    bvol = vol[bench]
 
+    # ① 波动归一超额 (z 单位)
+    excess = None
+    for h, w in zip(horizons, weights):
+        rz = (mat / mat.shift(h) - 1.0).div(vol * np.sqrt(h))
+        bz = (btc / btc.shift(h) - 1.0) / (bvol * np.sqrt(h))
+        e = rz.sub(bz, axis=0) * w
+        excess = e if excess is None else excess + e
+    mom_pct = excess.rank(axis=1, pct=True) * 100.0
+
+    # ② 上下捕获 (自身波动单位): 高波动不会天然 up/down 都更高
+    z = rets.div(vol)
+    zb = z[bench]
+    up = rets[bench] > 0
+    dn = rets[bench] < 0
+    up_cap = (z.where(up, 0.0).rolling(asym_window).sum()
+              .div(zb.where(up, 0.0).rolling(asym_window).sum(), axis=0))
+    dn_cap = (z.where(dn, 0.0).rolling(asym_window).sum()
+              .div(zb.where(dn, 0.0).rolling(asym_window).sum(), axis=0))
+    asym = up_cap - dn_cap
+    asym_pct = asym.rank(axis=1, pct=True) * 100.0
+
+    # ③ 残差动量 (剥离 beta, 仅展示/备用)
+    btc_v = btc.to_numpy(float)
     raw = {}
     for sym in mat.columns:
         c = mat[sym].to_numpy(float)
         if np.isfinite(c).sum() < min(len(c), 400):
             continue
-        e_btc = _weighted_excess(c, btc_v, horizons, weights)
-        resid, up_b, down_b, beta = _resid_and_capture(c, btc_v, resid_window)
-        _, up_ew, down_ew, _ = _resid_and_capture(c, ew_v, resid_window)
-        asym = (up_ew - down_ew
-                if np.isfinite(up_ew) and np.isfinite(down_ew) else np.nan)
-        raw[sym] = {"excess": e_btc, "resid": resid, "beta": beta,
-                    "up": up_ew, "down": down_ew, "asym": asym,
-                    "up_btc": up_b, "down_btc": down_b}
+        resid, _up, _dn, beta = _resid_and_capture(c, btc_v, resid_window)
+        raw[sym] = {"resid": resid, "beta": beta}
     if len(raw) < min_cols:
         return {}
 
-    def _pct(key):
-        vals = {s: v[key] for s, v in raw.items() if np.isfinite(v[key])}
-        arr = np.array(list(vals.values()))
-        return {s: 100.0 * float((arr < v).sum()) / max(len(arr) - 1, 1)
-                for s, v in vals.items()}
+    last_mom = mom_pct.iloc[-1]
+    last_asym = asym_pct.iloc[-1]
+    last_up = up_cap.iloc[-1]
+    last_dn = dn_cap.iloc[-1]
 
-    p_mom, p_res, p_asym = (_pct("excess"), _pct("resid"), _pct("asym"))
+    def _rank_last(series):
+        vals = series.dropna()
+        return {s: 100.0 * float((vals < vals[s]).sum())
+                / max(len(vals) - 1, 1) for s in vals.index}
+
+    p_mom = _rank_last(last_mom)
+    p_asym = _rank_last(last_asym)
+    p_res = {s: 100.0 * float((np.array([v["resid"] for v in raw.values()
+                                         if np.isfinite(v["resid"])])
+                               < v["resid"]).sum())
+             / max(sum(1 for x in raw.values()
+                       if np.isfinite(x["resid"])) - 1, 1)
+             for s, v in raw.items() if np.isfinite(v["resid"])}
+
     out = {}
     for sym, v in raw.items():
-        if not all(sym in d for d in (p_mom, p_res, p_asym)):
+        if sym not in p_mom or sym not in p_asym:
             continue
         out[sym] = {
             "mom_pct": round(p_mom[sym], 1),
-            "resid_pct": round(p_res[sym], 1),
+            "resid_pct": round(p_res.get(sym, np.nan), 1)
+            if sym in p_res else None,
             "asym_pct": round(p_asym[sym], 1),
-            "excess": round(float(v["excess"]) * 100, 2)
-            if np.isfinite(v["excess"]) else None,
+            "excess": (round(float(excess.iloc[-1][sym]), 3)
+                       if np.isfinite(excess.iloc[-1][sym]) else None),
             "resid": round(float(v["resid"]), 2)
             if np.isfinite(v["resid"]) else None,
             "beta": round(float(v["beta"]), 2)
             if np.isfinite(v["beta"]) else None,
-            "up": round(float(v["up"]), 2) if np.isfinite(v["up"]) else None,
-            "down": round(float(v["down"]), 2)
-            if np.isfinite(v["down"]) else None,
-            "asym": round(float(v["asym"]), 2)
-            if np.isfinite(v["asym"]) else None,
+            "up": round(float(last_up[sym]), 2)
+            if np.isfinite(last_up[sym]) else None,
+            "down": round(float(last_dn[sym]), 2)
+            if np.isfinite(last_dn[sym]) else None,
+            "asym": round(float(asym.iloc[-1][sym]), 3)
+            if np.isfinite(asym.iloc[-1][sym]) else None,
             "div": divergence(p_mom[sym], p_asym[sym]),
         }
     return out
