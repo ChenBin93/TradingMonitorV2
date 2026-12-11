@@ -211,10 +211,11 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
     axR.grid(True, color=C_GRID, linewidth=0.6, alpha=0.55)
     for spine in axR.spines.values():
         spine.set_color(C_GRID)
+    base = len(d0) - len(d)
     for z in (context_zones or []):
-        _draw_right_zone(axR, z, alpha=0.04)
+        _draw_right_zone(axR, z, 0.04, base, len(d))
     for z in (zones or []):
-        _draw_right_zone(axR, z, alpha=0.08)
+        _draw_right_zone(axR, z, 0.08, base, len(d))
     for lv in (context_levels or []):
         _draw_right_level(axR, lv, "ctx", lo, hi)
     for lv in (levels or []):
@@ -334,15 +335,37 @@ def _draw_ladder_level(ax, lv, role, lo, hi):
                alpha=0.75, zorder=1.5)
 
 
-def _draw_right_zone(ax, z, alpha):
+def _draw_right_zone(ax, z, alpha, base=0, n_show=48):
+    """右图区域从 origin/created K 线开始, 画到当前或失效 bar"""
     try:
         top, bottom = float(z["top"]), float(z["bottom"])
     except (KeyError, TypeError, ValueError):
         return
     if top <= bottom:
         return
+    start_abs = z.get("origin_at")
+    if start_abs is None:
+        start_abs = z.get("created_at", 0)
+    try:
+        x0 = max(0, int(start_abs) - int(base))
+    except (TypeError, ValueError):
+        x0 = 0
+    if x0 >= n_show:
+        return
+    status = z.get("status", "")
+    if status in ("broken", "filled") and z.get("end_at") is not None:
+        try:
+            x1 = int(z["end_at"]) - int(base)
+        except (TypeError, ValueError):
+            x1 = n_show - 1
+    else:
+        x1 = n_show - 1
+    x0 = min(max(x0, 0), n_show - 1)
+    x1 = min(max(x1, x0), n_show - 1)
     col = C_SUP if z.get("side") == "bullish" else C_RES
-    ax.axhspan(bottom, top, color=col, alpha=alpha, linewidth=0, zorder=0.3)
+    ax.add_patch(Rectangle(
+        (x0, bottom), max(1, x1 - x0 + 1), top - bottom,
+        facecolor=col, alpha=alpha, edgecolor="none", zorder=0.3))
 
 
 def _draw_right_level(ax, lv, role, lo, hi):
