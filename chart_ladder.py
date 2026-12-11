@@ -441,9 +441,12 @@ def make_ladder_panel(panels, symbol, out_path, header="", footer="",
         return ""
     fig = plt.figure(figsize=(11.0, 4.0 * n + 1.2), facecolor=C_BG)
     hr = [1.15] + [1.0] * (n - 1)
+    # 顶部状态栏行数增加时下移面板, 避免压到第一行
+    nlines = header.count("\n") + 1 if header else 0
+    top = 0.94 - max(0, nlines - 2) * 0.022
     gs = fig.add_gridspec(n, 2, width_ratios=[1.12, 2.45],
                           height_ratios=hr, left=0.03, right=0.93,
-                          top=0.94, bottom=0.07, hspace=0.18, wspace=0.02)
+                          top=max(0.88, top), bottom=0.07, hspace=0.18, wspace=0.02)
     for i, p in enumerate(panels):
         axL = fig.add_subplot(gs[i, 0])
         axR = fig.add_subplot(gs[i, 1], sharey=axL)

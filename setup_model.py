@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""区域选择层 (setup)
+
+输入: 1H/15M 的 Level 对象 + 活跃 SMC zones + 时间位 + background bias
+输出: 主区域 / 备选区域 / 候选列表
+
+规则:
+  - 只选与 bias 同向的区域
+  - 距离 ≤4 ATR, 宽度 ≤3 ATR, 未失效
+  - 结构+OB/FVG > 结构+反应 > 纯 OB/FVG > 纯反应(≥3触) > 纯反应(2触)
+  - 纯反应(2触) 只有在没有结构/OB 时才可当主区域
+  - 主区域先按距离; 距离相近再按质量
+  - 时间位只做 confluence, 不单独成为主区域
+"""
+import numpy as np
+
+
+def _sources_of(level):
+    kind = getattr(level, "kind", "")
+    if kind == "swing+OB":
+        return ["swing", "OB"]
+    if kind == "swing":
+        return ["swing"]
+    if kind == "reaction":
+        return ["reaction"]
+    if kind in ("OB", "FVG"):
+        return [kind]
+    return []
+
+
+def from_levels(levels, tf, atr, price):
+    """Level 对象 -> 候选区域 (time 跳过, 单独做 confluence)"""
+    out = []
+    for lv in levels or []:
+        try:
+            kind = getattr(lv, "kind", "")
+            if kind == "time":
+                continue
+            side = lv.side
+            if side not in ("support", "resistance"):
+                continue
+            srcs = _sources_of(lv)
+            if not srcs:
+                continue
+            out.append({
+                "tf": tf, "top": float(lv.top), "bottom": float(lv.bottom),
+                "side": side, "sources": srcs,
+                "touch": int(getattr(lv, "touch", 1)),
+                "age": int(getattr(lv, "age", 0)),
+                "atr": float(atr), "price": float(lv.price),
+                "label": getattr(lv, "label", kind),
+            })
+        except Exception:
+            continue
+    return out
+
+
+def from_smc(zones, tf, atr, price, levels=None):
+    """活跃 SMC zones -> 候选; 与已有 level 区域重合时跳过"""
+    out = []
+    for z in zones or []:
+        if z.get("status") not in ("fresh", "touched"):
+            continue
+        side = "support" if z.get("side") == "bullish" else "resistance"
+        top, bottom = float(z["top"]), float(z["bottom"])
+        mid = (top + bottom) / 2
+        # 已有结构位/反应位在同一价格区 -> 不再重复
+        dup = False
+        for lv in levels or []:
+            lv_side = (getattr(lv, "side", None)
+                       if not isinstance(lv, dict) else lv.get("side"))
+            lv_price = (getattr(lv, "price", 0)
+                        if not isinstance(lv, dict) else lv.get("price", 0))
+            if lv_side != side:
+                continue
+            if abs(float(lv_price) - mid) <= 0.2 * atr:
+                dup = True
+                break
+        if dup:
+            continue
+        out.append({
+            "tf": tf, "top": top, "bottom": bottom, "side": side,
+            "sources": [z.get("kind", "OB")],
+            "touch": int(z.get("touch_count", 1) or 1),
+            "age": int(z.get("age", 0)),
+            "atr": float(atr), "price": mid,
+            "label": z.get("label", z.get("kind", "OB")),
+        })
+    return out
+
+
+def merge(zones, tol_atr=0.3):
+    """同向、同价或高度重叠的区域合并成一个 setup"""
+    if not zones:
+        return []
+    items = sorted(zones, key=lambda z: (z["side"], z["price"]))
+    groups = []
+    for z in items:
+        hit = None
+        if groups:
+            for g in reversed(groups):
+                gz = g[-1]
+                if gz["side"] != z["side"]:
+                    continue
+                center_close = (abs(z["price"] - gz["price"])
+                                <= tol_atr * z["atr"])
+                inter = min(gz["top"], z["top"]) - max(gz["bottom"], z["bottom"])
+                wmin = max(1e-9, min(gz["top"] - gz["bottom"],
+                                     z["top"] - z["bottom"]))
+                overlap = inter / wmin if inter > 0 else 0.0
+                if center_close or overlap >= 0.5:
+                    hit = g
+                break
+        if hit is not None:
+            hit.append(z)
+        else:
+            groups.append([z])
+    out = []
+    for g in groups:
+        srcs = []
+        for z in g:
+            for s in z["sources"]:
+                if s not in srcs:
+                    srcs.append(s)
+        src_cn = {"swing": "结构", "reaction": "反应",
+                  "OB": "OB", "FVG": "FVG"}
+        label = "+".join(src_cn.get(s, s) for s in srcs)
+        out.append({
+            "tf": "/".join(dict.fromkeys(z["tf"] for z in g)),
+            "top": max(z["top"] for z in g),
+            "bottom": min(z["bottom"] for z in g),
+            "side": g[0]["side"],
+            "sources": srcs,
+            "touch": max(z["touch"] for z in g),
+            "age": min(z["age"] for z in g),
+            "atr": float(np.median([z["atr"] for z in g])),
+            "price": float(np.median([z["price"] for z in g])),
+            "label": label,
+        })
+    return out
+
+
+def quality(z):
+    srcs = set(z["sources"])
+    has_struct = "swing" in srcs
+    has_ob = bool(srcs & {"OB", "FVG"})
+    has_react = "reaction" in srcs
+    if has_struct and has_ob:
+        return 4.0
+    if has_struct and has_react:
+        return 3.0
+    if has_ob:
+        return 2.5
+    if has_react:
+        return 2.0 if z.get("touch", 0) >= 3 else 1.0
+    return 0.0
+
+
+def _dist(z, price):
+    if z["bottom"] <= price <= z["top"]:
+        return 0.0
+    return min(abs(price - z["top"]), abs(price - z["bottom"])) / max(z["atr"], 1e-9)
+
+
+def _invalid(z, price):
+    a = max(z["atr"], 1e-9)
+    if z["side"] == "support":
+        return price < z["bottom"] - 0.5 * a
+    return price > z["top"] + 0.5 * a
+
+
+def select(zones, time_levels, bias, price, max_dist=4.0):
+    """返回 {main, alternate, candidates}"""
+    if bias not in ("long", "short"):
+        return {"main": None, "alternate": None, "candidates": []}
+    want = "support" if bias == "long" else "resistance"
+    cands = []
+    for z in merge(zones):
+        if z["side"] != want:
+            continue
+        if z["top"] - z["bottom"] > 3.0 * z["atr"]:
+            continue
+        if _invalid(z, price):
+            continue
+        d = _dist(z, price)
+        if d > max_dist:
+            continue
+        z = dict(z)
+        z["dist_atr"] = d
+        z["quality"] = quality(z)
+        z["time_confluence"] = any(
+            z["bottom"] - 0.3 * z["atr"] <= float(tl.price)
+            <= z["top"] + 0.3 * z["atr"]
+            for tl in (time_levels or []))
+        if z["bottom"] - 0.2 * z["atr"] <= price <= z["top"] + 0.2 * z["atr"]:
+            z["state"] = "inside"
+        elif d <= 1.0:
+            z["state"] = "approaching"
+        else:
+            z["state"] = "armed"
+        cands.append(z)
+
+    if not cands:
+        return {"main": None, "alternate": None, "candidates": []}
+
+    # 有结构/OB 时, 2 触纯反应位不能当主区域
+    has_strong = any(z["quality"] >= 2.5 for z in cands)
+    main_pool = [z for z in cands
+                 if not (has_strong and z["quality"] < 2.5)]
+    main_pool.sort(key=lambda z: (z["dist_atr"], -z["quality"],
+                                  -z["touch"]))
+    main = main_pool[0] if main_pool else None
+    alternate = None
+    if main is not None:
+        rest = [z for z in main_pool if z is not main]
+        rest.sort(key=lambda z: (z["dist_atr"], -z["quality"]))
+        for z in rest:
+            # 备选应在主区域更外侧 (支撑更低 / 阻力更高)
+            if ((main["side"] == "support" and z["price"] < main["price"])
+                    or (main["side"] == "resistance"
+                        and z["price"] > main["price"])):
+                alternate = z
+                break
+        if alternate is None and rest:
+            alternate = rest[0]
+    return {"main": main, "alternate": alternate, "candidates": cands}

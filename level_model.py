@@ -160,7 +160,10 @@ def time_levels(daily_df, price, atr):
                 d = d.set_index(col)
                 break
     d = d.sort_index()
-    a = float(atr[-1]) if atr is not None and len(atr) else 1.0
+    try:
+        a = float(atr[-1]) if len(atr) else 1.0
+    except TypeError:
+        a = float(atr) if atr is not None else 1.0
     band = 0.1 * a
     out = []
     now = pd.Timestamp.utcnow().normalize()

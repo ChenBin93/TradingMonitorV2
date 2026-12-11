@@ -16,7 +16,7 @@ from indicators import compute as compute_indicators
 from signals import SIGNALS, SignalState, get_direction, get_regime, is_compressing, check_warnings, check_brewing
 from notify import Feishu
 from chart import make_chart
-from chart_ladder import make_ladder_panel, _collect_events
+from chart_ladder import make_ladder_panel, _collect_events, _px
 from utils import setup_logging, start_health_server, fmt_price
 from support_resistance import find_swing_levels, find_recent_extremes, get_nearest_levels
 from volume_profile import compute_volume_profile, get_nearest_nodes, vp_events
@@ -26,6 +26,9 @@ from smc import analyze as smc_analyze
 from level_model import (swing_levels, reaction_zones, time_levels,
                          merge_swing_ob)
 from bias_model import background as compute_background
+from setup_model import (from_levels as setup_levels,
+                         from_smc as setup_smc,
+                         select as select_setup)
 import market_structure
 
 BJ_TZ = timezone(timedelta(hours=8))
@@ -40,6 +43,8 @@ _DEC_CN = {"1H_continuation": "顺1H",
            "HTF_zone_broken": "区域失效·回1H"}
 _ZONE_STATE_CN = {"inside": "内", "approaching": "接近",
                   "broken": "破", "outside": "外"}
+_SETUP_STATE_CN = {"armed": "等待", "approaching": "接近",
+                   "inside": "区内", "triggered": "触发"}
 _ZONE_SIDE_CN = {"support": "支撑", "resistance": "阻力"}
 _SMC_LAST_BAR: dict[tuple[str, str], object] = {}
 # VP (HVN/LVN/POC) 事件独立去重
@@ -1023,12 +1028,31 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                          f"·{_ZONE_STATE_CN.get(z.get('state'), '')}")
             bias_cn = _BIAS_CN.get(bg.get("bias"), bg.get("bias", "—"))
             dec_cn = _DEC_CN.get(bg.get("decision"), bg.get("decision", "—"))
-            header = (f"{short} {fmt_price(hdr_price, atr_now)}  |  "
+            st = (item or {}).get("setup") or {}
+            main_z = st.get("main")
+            alt_z = st.get("alternate")
+
+            def _zone_s(tag, z):
+                if not z:
+                    return f"{tag} | 无"
+                side_cn = _BIAS_CN.get("long" if z.get("side") == "support"
+                                       else "short", "")
+                return (f"{tag} | {z.get('tf', '')} | {side_cn} | "
+                        f"{z.get('label', '')} | "
+                        f"{_px(z['bottom'])}–{_px(z['top'])} "
+                        f"({z.get('dist_atr', 0):.1f}ATR·"
+                        f"{_SETUP_STATE_CN.get(z.get('state'), z.get('state', ''))})")
+
+            setup_s = _zone_s("主", main_z)
+            if alt_z:
+                setup_s += f"  |  {_zone_s('备', alt_z)}"
+            header = (f"{short} {_px(hdr_price)}  |  "
                       f"方向 {bias_cn}({bg.get('bias_source', '—')})  |  "
                       f"1H{_TREND_CN.get(b1, b1)} / "
                       f"4H{_TREND_CN.get(b4, b4)} / "
                       f"1D{_TREND_CN.get(bd, bd)}\n"
-                      f"区域 {zdesc}  |  决策 {dec_cn}")
+                      f"区域 {zdesc}  |  决策 {dec_cn}\n"
+                      f"{setup_s}")
             all_ev = []
             for p in panels:
                 all_ev += p.get("events") or []
@@ -1628,6 +1652,51 @@ def do_scan(
                         (tfs.get("日线") or {}).get("atr"))
             except Exception as e:
                 logger.debug(f"background {sym}: {e}")
+
+            # ── 区域选择层: 1H/15M 同向区域 → 主/备选 ──
+            setup = {}
+            try:
+                if bg and bg.get("bias") in ("long", "short"):
+                    price1 = float(df_1h["close"].iloc[-1])
+                    atr1 = tfs["1h"]["atr"]
+                    lv1 = tfs["1h"].get("levels") or []
+                    zones = setup_levels(lv1, "1H", atr1, price1)
+                    zones += setup_smc(
+                        (tfs["1h"].get("smc") or {}).get("zones"), "1H",
+                        atr1, price1, levels=lv1)
+                    tl1 = time_levels(daily, price1, atr1) if daily is not None else []
+                    tl15 = []
+                    df15 = cache.get_df(sym, "15m")
+                    if df15 is not None and len(df15) >= 60:
+                        d15 = df15.copy()
+                        if "timestamp" in d15.columns:
+                            d15 = d15.sort_values("timestamp").reset_index(drop=True)
+                        atr15 = _atr_series(d15)
+                        p15 = float(d15["close"].iloc[-1])
+                        sw15 = swing_levels(d15, atr15)
+                        rz15 = reaction_zones(d15, atr15)
+                        lv15_pre = sw15 + rz15
+                        rel15 = _rel_from_levels(lv15_pre, p15, float(atr15[-1]))
+                        smc15 = {}
+                        if smc_on:
+                            try:
+                                smc15 = smc_analyze(
+                                    d15, cfg=smc_cfg, tf="15m", price=p15,
+                                    rel=rel15, with_events=False)
+                            except Exception:
+                                smc15 = {}
+                        ob15 = smc15.get("zones") or []
+                        stand15, merged15 = merge_swing_ob(sw15, ob15, atr15)
+                        lv15 = stand15 + merged15 + rz15
+                        zones += setup_levels(lv15, "15M", float(atr15[-1]), p15)
+                        zones += setup_smc(ob15, "15M", float(atr15[-1]), p15,
+                                           levels=lv15)
+                        if daily is not None:
+                            tl15 = time_levels(daily, p15, atr15)
+                    setup = select_setup(zones, tl1 + tl15,
+                                         bg["bias"], price1, max_dist=4.0)
+            except Exception as e:
+                logger.debug(f"setup {sym}: {e}")
             # 日线只作为 4H 叠加背景, 不单独产生基础预警
             warn_tfs = {tf: info for tf, info in tfs.items()
                         if tf in base_alert_tfs}
@@ -1723,6 +1792,7 @@ def do_scan(
                         "vp": {tf: info["vp"] for tf, info in tfs.items()
                                if info.get("vp")},
                         "background": bg,
+                        "setup": setup,
                         "diag": diag}
                 item["score"] = _opportunity_score(item)
                 warnings[sym] = item
