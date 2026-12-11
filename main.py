@@ -25,11 +25,21 @@ from relative_strength import compute_rs
 from smc import analyze as smc_analyze
 from level_model import (swing_levels, reaction_zones, time_levels,
                          merge_swing_ob)
+from bias_model import background as compute_background
 import market_structure
 
 BJ_TZ = timezone(timedelta(hours=8))
 
-# SMC 事件去重: 1h/4h/日线一根 bar 只推一次 (扫描每 5m 触发, 避免同 bar 重复)
+# 背景层显示映射 (图表/推送用)
+_TREND_CN = {"up": "↑", "down": "↓", "range": "↔"}
+_BIAS_CN = {"long": "多", "short": "空", "neutral": "中性"}
+_DEC_CN = {"1H_continuation": "顺1H",
+           "HTF_watch": "观察高周期",
+           "HTF_reversal_confirmed": "顺高周期",
+           "HTF_zone_broken": "区域失效·回1H"}
+_ZONE_STATE_CN = {"inside": "内", "approaching": "接近",
+                  "broken": "破", "outside": "外"}
+_ZONE_SIDE_CN = {"support": "支撑", "resistance": "阻力"}
 _SMC_LAST_BAR: dict[tuple[str, str], object] = {}
 # VP (HVN/LVN/POC) 事件独立去重
 _VP_LAST_BAR: dict[tuple[str, str], object] = {}
@@ -999,9 +1009,25 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                 if _df is not None and len(_df):
                     hdr_price = float(_df["close"].iloc[-1])
                     break
-            header = (f"{short} {fmt_price(hdr_price, atr_now)}  |  4H {seg}  |  "
-                      f"1H {stat1.get('label', '—')}  |  日线"
-                      f"{(item or {}).get('cons') or '—'}")
+            bg = (item or {}).get("background") or {}
+            b1 = (bg.get("1h_trend") or {}).get("direction", "—")
+            b4 = (bg.get("4h_trend") or {}).get("direction", "—")
+            bd = (bg.get("1d_trend") or {}).get("direction", "—")
+            z = bg.get("zone") or {}
+            if z.get("state") in (None, "outside"):
+                zdesc = "无HTF区"
+            else:
+                zdesc = (f"{z.get('tf', '')}"
+                         f"{_ZONE_SIDE_CN.get(z.get('side'), '')}"
+                         f"·{_ZONE_STATE_CN.get(z.get('state'), '')}")
+            bias_cn = _BIAS_CN.get(bg.get("bias"), bg.get("bias", "—"))
+            dec_cn = _DEC_CN.get(bg.get("decision"), bg.get("decision", "—"))
+            header = (f"{short} {fmt_price(hdr_price, atr_now)}  |  "
+                      f"方向 {bias_cn}({bg.get('bias_source', '—')})  |  "
+                      f"1H{_TREND_CN.get(b1, b1)} / "
+                      f"4H{_TREND_CN.get(b4, b4)} / "
+                      f"1D{_TREND_CN.get(bd, bd)}\n"
+                      f"区域 {zdesc}  |  决策 {dec_cn}")
             all_ev = []
             for p in panels:
                 all_ev += p.get("events") or []
@@ -1383,6 +1409,29 @@ def _tag_zone_swing(zones, levels, atr, tol_atr=0.2):
                 break
 
 
+def _zones_from_tfs(info):
+    """把某周期的 levels + 活跃 SMC 转成 HTF 区域列表 (时间位不参与)"""
+    if not info:
+        return []
+    out = []
+    for lv in info.get("levels") or []:
+        try:
+            if getattr(lv, "kind", "") == "time":
+                continue
+            out.append({"top": float(lv.top), "bottom": float(lv.bottom),
+                        "side": lv.side, "kind": lv.kind})
+        except Exception:
+            continue
+    for z in (info.get("smc") or {}).get("zones") or []:
+        if z.get("status") not in ("fresh", "touched"):
+            continue
+        out.append({"top": float(z["top"]), "bottom": float(z["bottom"]),
+                    "side": "support" if z.get("side") == "bullish"
+                    else "resistance",
+                    "kind": z.get("kind", "")})
+    return out
+
+
 def do_scan(
     symbols: list[str],
     cache: KlineCache,
@@ -1566,6 +1615,18 @@ def do_scan(
                     pass
             if not tfs:
                 continue
+            # ── 背景层: 1H 主导 + 4H/1D 区域切换 ──
+            bg = {}
+            try:
+                if tfs.get("1h") and tfs.get("4h"):
+                    bg = compute_background(
+                        df_1h, df_4h, daily,
+                        _zones_from_tfs(tfs.get("4h")),
+                        _zones_from_tfs(tfs.get("日线")),
+                        tfs["1h"]["atr"], tfs["4h"]["atr"],
+                        (tfs.get("日线") or {}).get("atr"))
+            except Exception as e:
+                logger.debug(f"background {sym}: {e}")
             # 日线只作为 4H 叠加背景, 不单独产生基础预警
             warn_tfs = {tf: info for tf, info in tfs.items()
                         if tf in base_alert_tfs}
@@ -1660,6 +1721,7 @@ def do_scan(
                                 if info.get("smc")},
                         "vp": {tf: info["vp"] for tf, info in tfs.items()
                                if info.get("vp")},
+                        "background": bg,
                         "diag": diag}
                 item["score"] = _opportunity_score(item)
                 warnings[sym] = item
@@ -2539,6 +2601,14 @@ async def async_main():
                     cons = item.get("cons")
                     if cons:
                         line += f" | {cons}"
+                    bg = item.get("background") or {}
+                    if bg:
+                        bias_cn = _BIAS_CN.get(bg.get("bias"),
+                                               bg.get("bias", "—"))
+                        dec_cn = _DEC_CN.get(bg.get("decision"),
+                                             bg.get("decision", "—"))
+                        line += (f" | 方向{bias_cn}"
+                                 f"({bg.get('bias_source', '—')}) {dec_cn}")
                     return line
 
                 ranked = []
