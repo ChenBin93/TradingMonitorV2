@@ -319,6 +319,14 @@ def _draw_ladder_zone(ax, z, role):
     col = C_SUP if z.get("side") == "bullish" else C_RES
     alpha = 0.16 if role == "own" else 0.07
     ax.axhspan(bottom, top, color=col, alpha=alpha, linewidth=0, zorder=0.5)
+    # 上下边框: 重叠区域也能看清各自边界; FVG 点线, OB 实线
+    kind = z.get("kind", "OB")
+    lw = 1.0 if role == "own" else 0.6
+    ls = ":" if kind == "FVG" else "-"
+    ea = 0.85 if role == "own" else 0.5
+    for py in (top, bottom):
+        ax.axhline(py, color=col, linewidth=lw, linestyle=ls,
+                   alpha=ea, zorder=0.9)
 
 
 def _draw_ladder_level(ax, lv, role, lo, hi):
@@ -366,7 +374,15 @@ def _draw_right_zone(ax, z, alpha, base=0, n_show=48):
     ax.add_patch(Rectangle(
         (x0, bottom), max(1, x1 - x0 + 1), top - bottom,
         facecolor=col, alpha=alpha, edgecolor="none", zorder=0.3))
-    # 起点竖线: 低 alpha 下也能看出区域从哪根 K 开始
+    # 上下边框 + 起点竖线: 重叠区域也能分辨边界和起点
+    kind = z.get("kind", "OB")
+    lw = 1.1 if alpha >= 0.07 else 0.7
+    ls = ":" if kind == "FVG" else "-"
+    ea = 0.85 if alpha >= 0.07 else 0.45
+    ax.plot([x0, x1 + 0.5], [top, top], color=col, linewidth=lw,
+            linestyle=ls, alpha=ea, zorder=1.1)
+    ax.plot([x0, x1 + 0.5], [bottom, bottom], color=col, linewidth=lw,
+            linestyle=ls, alpha=ea, zorder=1.1)
     ax.plot([x0, x0], [bottom, top], color=col, linewidth=1.2,
             alpha=0.8 if alpha >= 0.07 else 0.45, zorder=1.1)
 
