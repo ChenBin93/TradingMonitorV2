@@ -135,35 +135,60 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
     axL.set_xlim(0, 1)
     axL.set_ylim(lo, hi)
     axL.axis("off")
-    # 区域标签做纵向防碰撞 (同一价位附近多个区域时错开)
     all_z = [(z, "ctx") for z in (context_zones or [])]
     all_z += [(z, "own") for z in (zones or [])]
     all_z.sort(key=lambda x: (float(x[0].get("top", 0))
                               + float(x[0].get("bottom", 0))) / 2)
-    placed_z: list[float] = []
-    yspan = max(hi - lo, 1e-9)
+    for z, role in all_z:
+        _draw_ladder_zone(axL, z, role)
+    for lv in (context_levels or []):
+        _draw_ladder_level(axL, lv, "ctx", lo, hi)
+    for lv in (levels or []):
+        _draw_ladder_level(axL, lv, "own", lo, hi)
+
+    # 标签统一防碰撞: 单列, 垂直错开; 距离合并进标签
+    labels = []
     for z, role in all_z:
         try:
-            mid_z = (float(z["top"]) + float(z["bottom"])) / 2
+            y = (float(z["top"]) + float(z["bottom"])) / 2
         except (KeyError, TypeError, ValueError):
             continue
-        ly = mid_z
-        for _ in range(4):
-            if all(abs(ly - p) >= 0.035 * yspan for p in placed_z):
-                break
-            ly += 0.04 * yspan
-        ly = min(max(ly, lo + 0.02 * yspan), hi - 0.02 * yspan)
-        placed_z.append(ly)
-        _draw_ladder_zone(axL, z, role, label_y=ly)
+        if y < lo or y > hi:
+            continue
+        col = C_SUP if z.get("side") == "bullish" else C_RES
+        tf = z.get("tf", "")
+        st = {"fresh": "新", "touched": "触", "filled": "填",
+              "broken": "破"}.get(z.get("status"), "")
+        labels.append((y, f"{tf} {z.get('label', 'SMC')}"
+                          f"{('·' + st) if st else ''}", col))
     for lv in (context_levels or []):
-        _draw_ladder_level(axL, lv, price, atr, "ctx", lo, hi)
+        try:
+            p = float(lv["price"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if p < lo or p > hi:
+            continue
+        col = C_DAILY
+        dist = abs(p - price) / atr if atr > 0 else 0
+        labels.append((p, f"{lv.get('tf', '')} {lv.get('label', '位')} "
+                          f"{_px(p)} · {dist:.1f}ATR", col))
     for lv in (levels or []):
-        _draw_ladder_level(axL, lv, price, atr, "own", lo, hi)
+        try:
+            p = float(lv["price"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if p < lo or p > hi:
+            continue
+        col = C_SUP if lv.get("side") == "support" else C_RES
+        dist = abs(p - price) / atr if atr > 0 else 0
+        labels.append((p, f"{lv.get('tf', '')} {lv.get('label', '位')} "
+                          f"{_px(p)} · {dist:.1f}ATR", col))
+    _place_labels(axL, labels, lo, hi)
 
     axL.axhline(price, color="#ffffff", linewidth=1.0, alpha=0.8, zorder=6)
-    axL.text(0.02, price, f"● 现价 {_px(price)}", color="#ffffff",
-             fontsize=8.5, va="center", ha="left", fontweight="bold",
-             zorder=7, bbox=dict(boxstyle="round,pad=0.12",
+    axL.text(0.52, price, f"● 现价 {_px(price)}", color="#ffffff",
+             fontsize=8.5, va="center", ha="center", fontweight="bold",
+             zorder=8, bbox=dict(boxstyle="round,pad=0.12",
                                  facecolor="#262b38", edgecolor="#ffffff",
                                  linewidth=0.4, alpha=0.9))
 
@@ -250,7 +275,34 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
         lambda t, _p: f"-{int(len(d) - 1 - t)}" if t < len(d) - 1 else "0"))
 
 
-def _draw_ladder_zone(ax, z, role, label_y=None):
+def _place_labels(ax, labels, lo, hi, x=0.02, gap_frac=0.05):
+    """左栏单列标签: 按价格排序, 重叠时向下/向上错开, 并画细引线"""
+    yspan = max(hi - lo, 1e-9)
+    placed: list[float] = []
+    for y, text, col in sorted(labels, key=lambda t: -t[0]):
+        ly = y
+        for _ in range(8):
+            if all(abs(ly - p) >= gap_frac * yspan for p in placed):
+                break
+            ly -= gap_frac * yspan
+        if ly < lo + 0.02 * yspan:
+            ly = y
+            for _ in range(8):
+                if all(abs(ly - p) >= gap_frac * yspan for p in placed):
+                    break
+                ly += gap_frac * yspan
+        ly = min(max(ly, lo + 0.02 * yspan), hi - 0.02 * yspan)
+        placed.append(ly)
+        ax.text(x, ly, text, color=col, fontsize=6.8, va="center",
+                ha="left", zorder=5, clip_on=True,
+                bbox=dict(boxstyle="round,pad=0.09", facecolor="#262b38",
+                          edgecolor="none", alpha=0.78))
+        if abs(ly - y) > 0.012 * yspan:
+            ax.plot([0.96, 0.96], [y, ly], color=col, linewidth=0.4,
+                    alpha=0.55, zorder=2)
+
+
+def _draw_ladder_zone(ax, z, role):
     try:
         top, bottom = float(z["top"]), float(z["bottom"])
     except (KeyError, TypeError, ValueError):
@@ -260,38 +312,20 @@ def _draw_ladder_zone(ax, z, role, label_y=None):
     col = C_SUP if z.get("side") == "bullish" else C_RES
     alpha = 0.16 if role == "own" else 0.07
     ax.axhspan(bottom, top, color=col, alpha=alpha, linewidth=0, zorder=0.5)
-    tf = z.get("tf", "")
-    st = {"fresh": "新", "touched": "触", "filled": "填",
-          "broken": "破"}.get(z.get("status"), "")
-    ax.text(0.02, (top + bottom) / 2 if label_y is None else label_y,
-            f"{tf} {z.get('label', 'SMC')}{('·' + st) if st else ''}",
-            color=col, fontsize=7, va="center", ha="left", zorder=5,
-            clip_on=True,
-            bbox=dict(boxstyle="round,pad=0.08", facecolor="#262b38",
-                      edgecolor="none", alpha=0.6))
 
 
-def _draw_ladder_level(ax, lv, price, atr, role, lo, hi):
+def _draw_ladder_level(ax, lv, role, lo, hi):
     try:
         p = float(lv["price"])
     except (KeyError, TypeError, ValueError):
         return
     if p < lo or p > hi:
         return
-    col = C_SUP if lv.get("side") == "support" else C_RES
-    if role == "ctx":
-        col = C_DAILY
+    col = C_DAILY if role == "ctx" else (
+        C_SUP if lv.get("side") == "support" else C_RES)
     ax.axhline(p, color=col, linewidth=1.0 if role == "own" else 0.8,
                linestyle="-" if role == "own" else "--",
                alpha=0.75, zorder=1.5)
-    dist = abs(p - price) / atr if atr > 0 else 0
-    bbox = (dict(boxstyle="round,pad=0.08", facecolor="#262b38",
-                 edgecolor="none", alpha=0.7) if role == "ctx" else None)
-    ax.text(0.02, p, f"{lv.get('tf', '')} {lv.get('label', '位')} {_px(p)}",
-            color=col, fontsize=7, va="center", ha="left", zorder=5,
-            clip_on=True, bbox=bbox)
-    ax.text(0.98, p, f"{dist:.1f} ATR", color=C_DIM, fontsize=6.5,
-            va="center", ha="right", zorder=5, clip_on=True, alpha=0.95)
 
 
 def _draw_right_zone(ax, z, alpha):
