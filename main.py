@@ -1292,6 +1292,26 @@ def _rs_with_dir(rs, bg):
     return out
 
 
+def _position_ref(cache, config, one_sym):
+    """仓位参考: 本金开仓比例 = 价格×风险%/(ATR_1h×杠杆)"""
+    try:
+        from market_phase import _atr_series
+        df1 = cache.get_df(one_sym, "1h")
+        if df1 is None or len(df1) < 60:
+            return ""
+        atr1 = float(_atr_series(df1)[-1]) or 0.0
+        p1 = float(df1["close"].values[-1]) or 0.0
+        if atr1 <= 0 or p1 <= 0:
+            return ""
+        rp = (config or {}).get("account", {}).get("risk_pct", 1)
+        lv = (config or {}).get("account", {}).get("leverage", 10)
+        pos_pct = p1 * rp / (atr1 * lv)
+        return (f" 仓位{pos_pct:.0f}%({lv}x1ATR)"
+                if pos_pct <= 100 else f" ⚠波大{pos_pct:.0f}%")
+    except Exception:
+        return ""
+
+
 def _select_pushes(warnings, max_per_side=5, require_universe=False):
     """评级排序: A 全推; B 仅区内; 多空各最多 N 个"""
     gord = {"A": 3, "B": 2, "C": 1, "D": 0}
@@ -2981,7 +3001,7 @@ async def async_main():
                             f"{_px(float(m['bottom']))}-{_px(float(m['top']))} "
                             f"{_SETUP_STATE_CN.get(m.get('state'), '')} "
                             f"RR{(m.get('rr') or 0):.1f}{rs_s}"
-                            f"{_pos_ref(r['sym'])}")
+                            f"{_position_ref(cache, config, r['sym'])}")
 
                 for r in picked:
                     lines_out.append(_row_line(r))

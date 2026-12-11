@@ -10,7 +10,7 @@ TradingMonitor V2 — OKX 永续合约实时监控 + 量化研究 + 纸面/模�
 监控（端口 8080）：
 - 首次：`cp secrets.yaml.example secrets.yaml`（填密钥）→ `python3 main.py`
 - 重启：`bash start.sh`（nohup 启动；日志 `logs/main.log`，启动输出 `/tmp/v2.log`）
-- 健康检查：`curl localhost:8080`
+- 健康检查：`curl localhost:8080/health`
 - 重建自选列表并重启：`bash update_watchlist.sh`
 - 注意：`start.sh` 用 `python3 .*main.py` 杀进程，**也会杀掉 `live_trader/main.py`**；live_trader 在跑时别用它重启监控。
 
