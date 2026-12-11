@@ -180,6 +180,9 @@ def background(df_1h, df_4h, daily, zones_4h, zones_1d,
                 "dist_atr": None}
 
     htf = td if zone.get("tf") == "1D" else t4
+    # 4H 区域但 4H 中性 → 顺更大周期 1D
+    if zone.get("tf") == "4H" and t4.get("direction") == "range":
+        htf = td
     htf_dir = htf.get("direction")
 
     if zone["state"] == "broken":
@@ -187,12 +190,16 @@ def background(df_1h, df_4h, daily, zones_4h, zones_1d,
         source = "1H"
         decision = "HTF_zone_broken"
     elif zone["state"] in ("inside", "approaching"):
-        if (rev["state"] == "confirmed"
-                and rev["direction"] in ("up", "down")
-                and rev["direction"] == htf_dir):
+        if htf_dir in ("up", "down"):
             bias = _bias(htf_dir)
-            source = zone["tf"]
-            decision = "HTF_reversal_confirmed"
+            source = ("1D" if htf is td else "4H")
+            if t1["direction"] == htf_dir:
+                decision = "HTF_aligned"
+            elif (rev["state"] == "confirmed"
+                  and rev["direction"] == htf_dir):
+                decision = "HTF_reversal_confirmed"
+            else:
+                decision = "HTF_watch"
         else:
             bias = "neutral"
             source = zone["tf"]

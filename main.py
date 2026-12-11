@@ -35,7 +35,8 @@ _TREND_CN = {"up": "↑", "down": "↓", "range": "↔"}
 _BIAS_CN = {"long": "多", "short": "空", "neutral": "中性"}
 _DEC_CN = {"1H_continuation": "顺1H",
            "HTF_watch": "观察高周期",
-           "HTF_reversal_confirmed": "顺高周期",
+           "HTF_aligned": "顺高周期(已同向)",
+           "HTF_reversal_confirmed": "顺高周期(反转确认)",
            "HTF_zone_broken": "区域失效·回1H"}
 _ZONE_STATE_CN = {"inside": "内", "approaching": "接近",
                   "broken": "破", "outside": "外"}

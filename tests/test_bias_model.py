@@ -95,5 +95,23 @@ def test_background_inside_htf_watch():
                "side": "support", "kind": "swing+OB"}]
     bg = bm.background(df1, df4, daily, zones4, [], 1.0, 1.0, 1.0)
     assert bg["zone"]["state"] == "inside"
-    assert bg["bias"] == "neutral"
+    # 4H 有方向: 战略方向顺 4H; 1H 逆 4H, 未反转 -> watch
+    assert bg["bias"] == "short"
+    assert bg["bias_source"] == "4H"
     assert bg["decision"] == "HTF_watch"
+
+
+def test_background_4h_range_uses_1d():
+    df1 = mk(_trend_rows(False))
+    df4 = mk([[100, 100.5, 99.5, 100] for _ in range(25)], freq="4h")
+    daily = mk(_trend_rows(False), freq="D")
+    px = float(df1["close"].iloc[-1])
+    zones4 = [{"top": px + 1.0, "bottom": px - 1.0,
+               "side": "support", "kind": "swing"}]
+    bg = bm.background(df1, df4, daily, zones4, [], 1.0, 1.0, 1.0)
+    assert bg["4h_trend"]["direction"] == "range"
+    assert bg["1d_trend"]["direction"] == "down"
+    # 4H 中性 -> 顺 1D; 1H 已同向 -> aligned
+    assert bg["bias"] == "short"
+    assert bg["bias_source"] == "1D"
+    assert bg["decision"] == "HTF_aligned"
