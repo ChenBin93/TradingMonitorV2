@@ -301,3 +301,140 @@ def filter_warns(warns, bias, setup, atr, cfg=None):
         else:
             dropped += 1
     return kept, dropped
+
+
+_GRADE = ((75, "A"), (60, "B"), (45, "C"))
+
+
+def grade_of(s):
+    for cut, g in _GRADE:
+        if s >= cut:
+            return g
+    return "D"
+
+
+def score(bg, setup):
+    """五维机会分: 方向25% + 区域质量25% + 就位20% + RR20% + 时效10%
+
+    返回 {"score", "grade", "parts", "reasons"}
+    """
+    bg = bg or {}
+    st = setup or {}
+    main = st.get("main")
+    bias = bg.get("bias")
+    if main is None or bias not in ("long", "short"):
+        return {"score": 0.0, "grade": "D", "parts": {},
+                "reasons": ["无方向/setup"]}
+    reasons = []
+
+    # ① 方向确定性
+    src = bg.get("bias_source")
+    dec = bg.get("decision")
+    d = {"1D": 100.0, "4H": 90.0}.get(src, 70.0)
+    if dec == "HTF_watch":
+        d = min(d, 40.0)
+    elif dec == "HTF_zone_broken":
+        d = min(d, 50.0)
+    elif dec == "HTF_reversal_confirmed":
+        d = min(100.0, d + 5)
+    t1 = (bg.get("1h_trend") or {}).get("direction")
+    t4 = (bg.get("4h_trend") or {}).get("direction")
+    td = (bg.get("1d_trend") or {}).get("direction")
+    want = "up" if bias == "long" else "down"
+    if t1 == t4 == td == want:
+        d = min(100.0, d + 5)
+        reasons.append("三周期同向")
+    else:
+        reasons.append(f"顺{src or '1H'}")
+
+    # ② 区域质量
+    q = {4.0: 100.0, 3.0: 80.0, 2.5: 65.0, 2.0: 55.0}.get(
+        float(main.get("quality", 0)), 35.0)
+    if int(main.get("touch", 0)) >= 3:
+        q += 5
+    if main.get("time_confluence"):
+        q += 5
+        reasons.append("时间位共振")
+    width = float(main.get("top", 0)) - float(main.get("bottom", 0))
+    a = max(float(main.get("atr", 1.0)), 1e-9)
+    if width <= 1.0 * a:
+        q += 5
+    elif width > 2.0 * a:
+        q -= 10
+    q = max(0.0, min(100.0, q))
+    reasons.append(str(main.get("label", "区域")))
+
+    # ③ 就位
+    state = main.get("state")
+    dist = float(main.get("dist_atr") or 0.0)
+    if state == "inside":
+        loc = 100.0
+        reasons.append("区内")
+    elif state == "approaching":
+        loc = max(0.0, 100.0 - 50.0 * dist)
+        reasons.append(f"接近{dist:.1f}ATR")
+    else:
+        loc = 0.0
+        reasons.append(f"等待{dist:.1f}ATR")
+
+    # ④ 空间 / RR
+    rr = main.get("rr")
+    if rr is None:
+        rrs = 50.0
+        reasons.append("无目标")
+    else:
+        rr = float(rr)
+        if rr >= 3:
+            rrs = 100.0
+        elif rr >= 2:
+            rrs = 80.0
+        elif rr >= 1.5:
+            rrs = 60.0
+        elif rr >= 1.0:
+            rrs = 40.0
+        else:
+            rrs = 10.0
+        reasons.append(f"RR{rr:.1f}")
+
+    # ⑤ 时效
+    age = int(main.get("age", 0) or 0)
+    if age < 20:
+        f = 100.0
+        reasons.append("新")
+    elif age < 60:
+        f = 85.0
+    elif age < 120:
+        f = 70.0
+    else:
+        f = 55.0
+    if age <= 3:
+        f = min(100.0, f + 5)
+
+    total = round(d * 0.25 + q * 0.25 + loc * 0.20
+                  + rrs * 0.20 + f * 0.10, 1)
+    # 区域还没到 (armed): 不可执行, 封顶 C
+    if state == "armed":
+        total = min(total, 55.0)
+    # 空间不足: 风险大于回报时不进 A
+    if rr is not None:
+        if float(rr) < 0.5:
+            total = min(total, 50.0)
+        elif float(rr) < 1.0:
+            total = min(total, 62.0)
+    return {"score": total, "grade": grade_of(total),
+            "parts": {"dir": round(d, 1), "quality": round(q, 1),
+                      "loc": round(loc, 1), "rr": round(rrs, 1),
+                      "fresh": round(f, 1)},
+            "reasons": reasons}
+
+
+def rr_ratio(entry, stop, target):
+    """RR = 空间 / 止损距离; 数据无效返回 None"""
+    try:
+        entry, stop, target = float(entry), float(stop), float(target)
+    except (TypeError, ValueError):
+        return None
+    risk = abs(stop - entry)
+    if risk <= 0:
+        return None
+    return round(abs(target - entry) / risk, 2)

@@ -29,7 +29,9 @@ from bias_model import background as compute_background
 from setup_model import (from_levels as setup_levels,
                          from_smc as setup_smc,
                          select as select_setup,
-                         filter_warns as filter_setup_warns)
+                         filter_warns as filter_setup_warns,
+                         score as score_setup,
+                         rr_ratio)
 import market_structure
 
 BJ_TZ = timezone(timedelta(hours=8))
@@ -52,6 +54,44 @@ _SMC_LAST_BAR: dict[tuple[str, str], object] = {}
 _VP_LAST_BAR: dict[tuple[str, str], object] = {}
 # setup 主区域状态 (用于"进入区域"单次提醒)
 _SETUP_STATE: dict[str, str | None] = {}
+# 最近一次扫描的 setup 快照 (供等待区小时摘要)
+_LAST_SETUP: dict[str, dict] = {}
+# 等待区摘要上次发送时间
+_LAST_DIGEST_TS = 0.0
+
+
+def _send_watch_digest(feishu, config, now_ts):
+    """等待区 (armed) 每小时摘要: 只写方向/区域/距离, 不带图"""
+    global _LAST_DIGEST_TS
+    sf = (config.get("alerts") or {}).get("setup_filter") or {}
+    if not sf.get("enabled", False):
+        return
+    every = float((config.get("alerts") or {}).get(
+        "watch_digest_minutes", 60)) * 60.0
+    if now_ts - _LAST_DIGEST_TS < every:
+        return
+    rows = []
+    for sym, snap in _LAST_SETUP.items():
+        if snap.get("bias") not in ("long", "short"):
+            continue
+        m = snap.get("main") or {}
+        if m.get("state") != "armed":
+            continue
+        rows.append((float(m.get("dist_atr") or 99), snap, m))
+    if not rows:
+        _LAST_DIGEST_TS = now_ts
+        return
+    rows.sort(key=lambda r: r[0])
+    lines = ["⏳ 等待区 (每小时摘要)"]
+    for dist, snap, m in rows[:5]:
+        side = "空" if snap["bias"] == "short" else "多"
+        lines.append(
+            f"{snap.get('short', '')} {side}({snap.get('source', '')}) "
+            f"{m.get('tf', '')} {_px(float(m['bottom']))}-"
+            f"{_px(float(m['top']))} {dist:.1f}ATR "
+            f"{m.get('label', '')} RR{(m.get('rr') or 0):.1f}")
+    feishu.send("\n".join(lines))
+    _LAST_DIGEST_TS = now_ts
 
 
 def _bj_now() -> datetime:
@@ -787,10 +827,12 @@ def _send_warning_chart(cache: KlineCache, sym: str,
         # ── 机会分 (来自 do_scan 计算) ──
         sc = (item or {}).get("score") or {}
         if sc.get("score"):
-            parts = sc.get("parts", {})
-            info["score"] = (f"机会分 {sc['score']:.0f} "
-                             f"(事件{parts.get('event', 0):.0f}/贴位{parts.get('prox', 0):.0f}/"
-                             f"共振{parts.get('reso', 0):.0f}/趋势{parts.get('trend', 0):.0f})")
+            parts = sc.get("parts") or {}
+            info["score"] = (
+                f"{sc.get('grade', 'D')} {sc['score']:.0f} "
+                f"(方向{parts.get('dir', 0):.0f}/区质{parts.get('quality', 0):.0f}/"
+                f"就位{parts.get('loc', 0):.0f}/RR{parts.get('rr', 0):.0f}/"
+                f"时效{parts.get('fresh', 0):.0f})")
 
         # ── 开仓比例 (ATR 自适应仓位): 本金开仓比例 = 价格×风险%/(ATR×杠杆) ──
         try:
@@ -1162,83 +1204,82 @@ def _dow_marks_for(df, max_marks: int = 10) -> list:
 
 
 def _opportunity_score(item: dict) -> dict:
-    """机会分 (0-100) — 基于 do_scan 的实时字段, 无新增计算
+    """机会分 (0-100) — 五维: 方向/区质/就位/RR/时效 (见 setup_model.score)"""
+    return score_setup(item.get("background") or {},
+                       item.get("setup") or {})
 
-    公式: 事件强度×30% + 贴位×30% + 多周期共振×25% + 趋势顺风×15%
-    返回 {"score": float, "parts": {...}}
-    """
-    # 1) 事件强度: 触碰 > 突破 (机会在关键位, 突破已走一段)
-    warns = item.get("warns") or []
-    if not warns:
-        return {"score": 0.0, "parts": {}}
-    top = max(warns, key=lambda w: w.get("level", "L1"))
-    lvl = top.get("level", "L1")
-    wtype = top.get("type", "")
-    if lvl == "L2" and wtype == "触碰":
-        ev = 85.0
-    elif lvl == "L3":
-        ev = 70.0
-    elif lvl == "L2":
-        ev = 55.0
-    elif lvl == "L1" and wtype == "酝酿":
-        ev = 40.0
-    else:
-        ev = 30.0
-    # 预警数加成 (≥2 条同向预警 = 多信号)
-    if len(warns) >= 2:
-        ev = min(100.0, ev + 10)
 
-    # 2) 贴位: 用预警触发周期的 dist (最小距离)
-    top_tf = top.get("tf", "")
-    dists = item.get("dists") or {}
-    dist = None
-    if top_tf in dists:
-        dist = dists[top_tf]
-    else:
-        # 无匹配周期 → 取所有周期最小
-        vals = [v for v in dists.values() if isinstance(v, (int, float))]
-        dist = min(vals) if vals else None
-    if dist is None:
-        prox = 50.0  # 无数据 → 中性
-    else:
-        prox = max(0.0, 100.0 - float(dist) * 40.0)
+def _select_pushes(warnings, max_per_side=5):
+    """评级排序: A 全推; B 仅区内; 多空各最多 N 个"""
+    gord = {"A": 3, "B": 2, "C": 1, "D": 0}
+    rows = []
+    for sym, item in warnings.items():
+        item["_short"] = sym.replace("-USDT-SWAP", "/USDT").split(":")[0]
+        sc = item.get("score") or {}
+        grade = sc.get("grade") or "D"
+        if grade not in ("A", "B"):
+            continue
+        main_z = (item.get("setup") or {}).get("main") or {}
+        bias = (item.get("background") or {}).get("bias")
+        if bias not in ("long", "short"):
+            continue
+        # B 级只在价格已进入主区域时推送
+        if grade == "B" and main_z.get("state") != "inside":
+            continue
+        rows.append({"sym": sym, "item": item, "grade": grade,
+                     "score": float(sc.get("score") or 0),
+                     "bias": bias, "main": main_z})
+    rows.sort(key=lambda r: (gord[r["grade"]], r["score"]), reverse=True)
+    per_side = {"long": 0, "short": 0}
+    out = []
+    for r in rows:
+        if per_side[r["bias"]] >= max_per_side:
+            continue
+        per_side[r["bias"]] += 1
+        out.append(r)
+    return out
 
-    # 3) 多周期共振: range 不计入 (按有效周期算)
-    dirs = []
-    for d in (item.get("dow_daily"), item.get("dow"), item.get("dow_h1")):
-        sd = (d or {}).get("seg_dir", "")
-        if sd in ("up", "down"):
-            dirs.append(sd)
-    n_eff = len(dirs)
-    if n_eff >= 3 and len(set(dirs)) == 1:
-        reso = 100.0
-    elif n_eff == 2 and len(set(dirs)) == 1:
-        reso = 100.0
-    elif n_eff >= 2 and len(set(dirs)) == 2:
-        reso = 60.0
-    elif n_eff == 1:
-        reso = 40.0
-    else:
-        reso = 20.0
 
-    # 4) 趋势顺风: cons + 段龄
-    cons = item.get("cons", "")
-    if cons == "顺风":
-        trend = 80.0
-    elif cons == "单边":
-        trend = 55.0
-    elif cons == "逆风":
-        trend = 30.0
-    else:
-        trend = 40.0
-    age = (item.get("dow") or {}).get("seg_age")
-    if age is not None and 5 <= age <= 40:
-        trend = min(100.0, trend + 10)
-
-    score = round(ev * 0.30 + prox * 0.30 + reso * 0.25 + trend * 0.15, 1)
-    return {"score": score,
-            "parts": {"event": round(ev, 1), "prox": round(prox, 1),
-                      "reso": round(reso, 1), "trend": round(trend, 1)}}
+def _attach_rr(setup, tfs, atr):
+    """给 setup 主/备选补 stop/target/rr (目标 = 下一个反向 HTF 位/区域)"""
+    if not setup:
+        return
+    for key in ("main", "alternate"):
+        z = setup.get(key)
+        if not z:
+            continue
+        a = float(z.get("atr") or atr or 0) or 1.0
+        short = z.get("side") == "resistance"
+        try:
+            entry = float(z["price"])
+            bottom, top = float(z["bottom"]), float(z["top"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        stop = top + 0.3 * a if short else bottom - 0.3 * a
+        targets = []
+        for tf in ("4h", "日线", "1h"):
+            info = tfs.get(tf) or {}
+            for lv in info.get("levels") or []:
+                p = float(lv.price)
+                if short and p < bottom - 0.1 * a:
+                    targets.append(p)
+                elif not short and p > top + 0.1 * a:
+                    targets.append(p)
+            for zz in (info.get("smc") or {}).get("zones") or []:
+                if zz.get("status") not in ("fresh", "touched"):
+                    continue
+                p = float(zz["top"]) if short else float(zz["bottom"])
+                if short and p < bottom - 0.1 * a:
+                    targets.append(p)
+                elif not short and p > top + 0.1 * a:
+                    targets.append(p)
+        if targets:
+            target = max(targets) if short else min(targets)
+        else:
+            target = entry - 1.5 * a if short else entry + 1.5 * a
+        z["stop"] = round(stop, 6)
+        z["target"] = round(target, 6)
+        z["rr"] = rr_ratio(entry, stop, target)
 
 
 def _rel_from_levels(levels, price, atr):
@@ -1720,6 +1761,7 @@ def do_scan(
                             tl15 = time_levels(daily, p15, atr15)
                     setup = select_setup(zones, tl1 + tl15,
                                          bg["bias"], price1, max_dist=4.0)
+                    _attach_rr(setup, tfs, atr1)
             except Exception as e:
                 logger.debug(f"setup {sym}: {e}")
             # 日线只作为 4H 叠加背景, 不单独产生基础预警
@@ -1782,23 +1824,42 @@ def do_scan(
                 diag["filter"] = f"bias{bg_bias} drop{n_drop}"
                 main_z = (setup or {}).get("main") or {}
                 prev_st = _SETUP_STATE.get(sym)
-                _SETUP_STATE[sym] = main_z.get("state")
-                # 价格刚进入主区域: 单独推一条 (每区域一次)
-                if (sf_cfg.get("push_zone_entry", True)
-                        and main_z.get("state") == "inside"
-                        and prev_st != "inside"):
+                st_now = main_z.get("state")
+                _SETUP_STATE[sym] = st_now
+                # 状态变化才推: 等待→接近 (L1), 接近→区内 (L2)
+                if (sf_cfg.get("push_zone_entry", True) and main_z
+                        and st_now != prev_st
+                        and st_now in ("approaching", "inside")):
                     side_cn = ("多" if main_z.get("side") == "support"
                                else "空")
+                    if st_now == "inside":
+                        lvl, typ, verb = "L2", "进入区域", "进入"
+                    else:
+                        lvl, typ, verb = "L1", "接近区域", "接近"
+                    dist_s = (f"{float(main_z.get('dist_atr') or 0):.1f}ATR"
+                              if st_now == "approaching" else "区内")
                     warns = (warns or []) + [{
-                        "level": "L2", "type": "进入区域",
+                        "level": lvl, "type": typ,
                         "tf": main_z.get("tf", ""),
                         "side": main_z.get("side"),
                         "price": (float(main_z["bottom"])
                                   + float(main_z["top"])) / 2,
-                        "desc": (f"{side_cn}单进入{main_z.get('tf', '')}"
+                        "desc": (f"{side_cn}单{verb}{main_z.get('tf', '')}"
                                  f"主区域 {_px(float(main_z['bottom']))}-"
-                                 f"{_px(float(main_z['top']))}"),
+                                 f"{_px(float(main_z['top']))} ({dist_s})"),
                         "src": "setup", "kind": "setup"}]
+            # 等待区小时摘要用快照 (所有标的)
+            try:
+                _LAST_SETUP[sym] = {
+                    "short": sym.replace("-USDT-SWAP", "/USDT").split(":")[0],
+                    "bias": (bg or {}).get("bias"),
+                    "source": (bg or {}).get("bias_source"),
+                    "decision": (bg or {}).get("decision"),
+                    "main": (setup or {}).get("main"),
+                    "price": float((tfs.get("1h") or {}).get("price") or 0),
+                }
+            except Exception:
+                pass
             if warns:
                 # 推荐标的多周期状态 (仅对预警标的计算 — 性能)
                 dow_h1 = ms_mod.compute_dow_info(df_1h)
@@ -2734,110 +2795,80 @@ async def async_main():
                                  f"({bg.get('bias_source', '—')}) {dec_cn}")
                     return line
 
-                ranked = []
+                # ── 评级排序: A 全推; B 仅区内; 多空各最多 max_per_side 个 ──
+                img_cfg = config.get("feishu_image", {})
+                max_side = int(img_cfg.get("max_per_side", 5))
+                picked = _select_pushes(warnings, max_side)
+                count = len(picked)
+
+                def _row_line(r):
+                    m = r["main"]
+                    side_cn = "空" if r["bias"] == "short" else "多"
+                    src = (r["item"].get("background") or {}).get(
+                        "bias_source", "")
+                    icon = {"A": "🔥", "B": "⚡"}.get(r["grade"], "")
+                    return (f"{r['grade']} {r['score']:.0f} {icon} "
+                            f"{r['item']['_short']} {side_cn}({src}) "
+                            f"{m.get('tf', '')} "
+                            f"{_px(float(m['bottom']))}-{_px(float(m['top']))} "
+                            f"{_SETUP_STATE_CN.get(m.get('state'), '')} "
+                            f"RR{(m.get('rr') or 0):.1f}"
+                            f"{_pos_ref(r['sym'])}")
+
+                for r in picked:
+                    lines_out.append(_row_line(r))
+                    lines_out.append(f"  {r['item']['_short']} 状态: "
+                                     f"{_stat_line(r['item'])}")
+                    top_w = max(r["item"].get("warns") or [{"level": "L1"}],
+                                key=lambda x: x.get("level", "L1"))
+                    lines_out.append(f"  {r['item']['_short']} {top_w.get('desc', '')}")
+                # 结构穿透 (L3) 文本附注: 不占图, 不进多空名额
+                l3_lines = []
+                picked_syms = {r["sym"] for r in picked}
                 for sym, item in warnings.items():
-                    sym_short = sym.replace("-USDT-SWAP", "/USDT").split(":")[0]
-                    item["_short"] = sym_short
-                    dow = item.get("dow") or {}
-                    # 仓位参考 (用户: 10X 杠杆 / 1H ATR 止损 / 本金 1% 风险 → 本金开仓比例)
-                    # pos_pct = 价格 × risk_pct / (1×ATR_1h × leverage) — 旧系统公式
-                    pos_ref = ""
-                    try:
-                        from market_phase import _atr_series
-                        df1 = cache.get_df(sym, "1h")
-                        if df1 is not None and len(df1) >= 60:
-                            atr1 = float(_atr_series(df1)[-1]) or 0.0
-                            p1 = float(df1["close"].values[-1]) or 0.0
-                            if atr1 > 0 and p1 > 0:
-                                rp = config.get("account", {}).get("risk_pct", 1)
-                                lv = config.get("account", {}).get("leverage", 10)
-                                pos_pct = p1 * rp / (atr1 * lv)
-                                pos_ref = (f" 仓位参考{pos_pct:.0f}%({lv}x 1.0ATR)"
-                                           if pos_pct <= 100 else f"  ⚠波大参考{pos_pct:.0f}%")
-                    except Exception:
-                        pass
-                    for w in item["warns"]:
-                        ranked.append((w["level"], sym_short, w, dow, pos_ref))
-                ranked.sort(key=lambda x: (x[0], x[1]))
-                count = 0
-                seen = set()
-                for _, sym_short, w, dow, pos_ref in ranked:
-                    if count >= 12:
-                        break
-                    seg = ""
-                    d = dow.get("seg_dir")
-                    age = dow.get("seg_age")
-                    if d in ("up", "down") and age is not None:
-                        seg = f"·段{'↑' if d == 'up' else '↓'}{age}根"
-                    icon = {"L1": "🔵", "L2": "⚡", "L3": "💥"}.get(w["level"], "")
-                    lines_out.append(f"{sym_short} {icon}{w['tf']} {w['desc']}{seg}{pos_ref}")
-                    count += 1
-                    # 状态行: 紧跟该标的的第一条预警 (带标的名, 便于对应)
-                    if sym_short not in seen:
-                        seen.add(sym_short)
-                        item = next((it for it in warnings.values()
-                                     if it.get("_short") == sym_short), None)
-                        if item is not None:
-                            lines_out.append(f"  {sym_short} 状态: {_stat_line(item)}")
+                    if sym in picked_syms:
+                        continue
+                    for w in item.get("warns") or []:
+                        if (w.get("level") == "L3"
+                                or "穿透" in str(w.get("type", ""))):
+                            l3_lines.append(
+                                f"⚠ {item['_short']} {w.get('tf', '')} "
+                                f"{w.get('desc', '')}")
+                l3_lines = l3_lines[:5]
+                if l3_lines:
+                    lines_out.extend(l3_lines)
                 push_text = "\n".join(lines_out)
 
-                # ── 富文本推送: 全图表化 — 每标的一行标题 + 预警图 (防刷屏) ──
-                img_cfg = config.get("feishu_image", {})
+                # ── 富文本推送: 每标的标题行 + 图 ──
                 blocks: list[dict] = []
                 chart_syms: list[str] = []
                 try:
-                    # 选图: 机会分降序 (score), 同分内优先上轮未展示的标的
-                    # (轮换避免固定品类), 每标的仅一张
-                    max_charts = int(img_cfg.get("max_per_scan", 5))
-                    min_level = img_cfg.get("min_level", "L1")
-                    cand_syms: list[str] = []  # 全部有预警的标的 (去重)
-                    sym_rank: dict = {}         # full -> 最高级别
-                    sym_score: dict = {}        # full -> 机会分
-                    for _, sym_short, w, _dow, _pr in ranked:
-                        full = next((s for s, it in warnings.items()
-                                     if it.get("_short") == sym_short), None)
-                        if not full or full in cand_syms:
+                    for r in picked:
+                        full = r["sym"]
+                        res = _send_warning_chart(
+                            cache, full, r["item"], config=config)
+                        if not res:
                             continue
-                        cand_syms.append(full)
-                        sym_rank[full] = w["level"]
-                        it = warnings.get(full, {})
-                        sym_score[full] = (it.get("score") or {}).get("score", 0.0)
-                    # 排序: 机会分降序, 同分内上轮未展示的优先
-                    chart_syms = sorted(
-                        cand_syms,
-                        key=lambda s: (sym_score[s],
-                                       s in last_shown_syms),  # False 优先
-                        reverse=True)
-                    chart_syms = [s for s in chart_syms
-                                  if sym_rank[s] >= min_level][:max_charts]
-                    for full in chart_syms:
-                        r = _send_warning_chart(cache, full, warnings.get(full, {}),
-                                                config=config)
-                        if r:
-                            short = full.replace("-USDT-SWAP", "/USDT").split(":")[0]
-                            # 每张图前加一行: 分数徽章 + 标的名 + 最高级别 + 状态摘要
-                            item = warnings.get(full, {})
-                            sc = (item.get("score") or {}).get("score", 0.0)
-                            badge = "🔥" if sc >= 75 else "⚡" if sc >= 45 else "📋"
-                            top_w = max(item.get("warns") or [{"level": "L1"}],
-                                        key=lambda x: x.get("level", "L1"))
-                            icon = {"L1": "🔵", "L2": "⚡", "L3": "💥"}.get(
-                                top_w.get("level", "L1"), "")
-                            stat = (item.get("stats") or {}).get("1h") or {}
-                            lbl = f"{badge}{sc:.0f} {icon} {short}  {top_w.get('desc', '')}" \
-                                  + (f"  [{stat.get('label', '')}]" if stat.get("label") else "")
-                            blocks.append({"text": lbl})
-                            blocks.append({"image": r[1]})
-                    # 记录本轮展示的标的 (供下轮轮换)
+                        chart_syms.append(full)
+                        blocks.append({"text": _row_line(r)})
+                        blocks.append({"image": res[1]})
+                    if l3_lines and picked:
+                        blocks.append({"text": "结构穿透\n" + "\n".join(
+                            l3_lines)})
                     last_shown_syms = set(chart_syms)
                 except Exception as e:
                     logger.warning(f"Chart push failed: {e}")
 
-                if blocks:
-                    feishu.send_rich(f"⚡ 预警 {scan_start.strftime('%H:%M')} 北京时间 {_current_session()}",
-                                     blocks)
+                if picked or l3_lines:
+                    if blocks:
+                        feishu.send_rich(
+                            f"⚡ 预警 {scan_start.strftime('%H:%M')} 北京时间 {_current_session()}",
+                            blocks)
+                    else:
+                        feishu.send(push_text)
                 else:
-                    feishu.send(push_text)
+                    logger.info(f"Scan #{scan_count}: no A/B setups "
+                                f"({len(warnings)} raw)")
                 diag_lines = []
                 for sym, item in warnings.items():
                     d = item.get("diag") or {}
@@ -2849,6 +2880,11 @@ async def async_main():
                             + push_text + ("\n" + "\n".join(diag_lines) if diag_lines else ""))
             else:
                 logger.info(f"Scan #{scan_count}: no warnings")
+            # ── 等待区小时摘要 (armed 区域, 低频) ──
+            try:
+                _send_watch_digest(feishu, config, time.time())
+            except Exception as e:
+                logger.debug(f"watch digest: {e}")
 
         except Exception as e:
             logger.error(f"Scan #{scan_count} error: {e}")

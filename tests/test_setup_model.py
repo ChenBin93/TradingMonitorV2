@@ -106,3 +106,46 @@ def test_filter_warns_drops_stateless_events():
           "tf": "4h", "desc": "接近布林下轨"}
     kept, dropped = sm.filter_warns([ww], "short", _setup(), 1.0, {})
     assert kept == [] and dropped == 1
+
+
+def _bg(bias="short", src="1D", dec="HTF_aligned", trends=("down",)*3):
+    return {"bias": bias, "bias_source": src, "decision": dec,
+            "1h_trend": {"direction": trends[0]},
+            "4h_trend": {"direction": trends[1]},
+            "1d_trend": {"direction": trends[2]}}
+
+
+def _mstate(state="inside", dist=0.0, rr=3.0, quality=4.0, age=5):
+    z = dict(_setup("approaching")["main"])
+    z.update({"state": state, "dist_atr": dist, "rr": rr,
+              "quality": quality, "age": age, "label": "结构+OB"})
+    return {"main": z, "alternate": None, "candidates": []}
+
+
+def test_score_grade_a():
+    out = sm.score(_bg(), _mstate())
+    assert out["grade"] == "A" and out["score"] >= 75
+    assert "三周期同向" in out["reasons"] and "区内" in out["reasons"]
+
+
+def test_score_armed_is_low_loc():
+    out = sm.score(_bg(), _mstate(state="armed", dist=3.0))
+    assert out["parts"]["loc"] == 0.0
+    assert out["grade"] == "C"
+
+
+def test_score_no_setup_is_d():
+    assert sm.score({}, {})["grade"] == "D"
+    assert sm.score(_bg(bias="neutral"), _mstate())["grade"] == "D"
+
+
+def test_rr_ratio():
+    assert sm.rr_ratio(100, 102, 94) == 3.0
+    assert sm.rr_ratio(100, 100, 94) is None
+
+
+def test_score_bad_rr_capped_b():
+    out = sm.score(_bg(), _mstate(rr=0.8))
+    assert out["grade"] == "B"
+    out2 = sm.score(_bg(), _mstate(rr=0.3))
+    assert out2["grade"] == "C"
