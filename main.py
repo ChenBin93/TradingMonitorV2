@@ -22,7 +22,8 @@ from support_resistance import find_swing_levels, find_recent_extremes, get_near
 from volume_profile import compute_volume_profile, get_nearest_nodes, vp_events
 from market_state import compute_market_state, scene_of, SCENE_WR, SCENE_BOOST
 from relative_strength import (compute_rs, compute_rs_groups,
-                               direction_score, verdict as rs_verdict)
+                               direction_score, select_universe,
+                               verdict as rs_verdict)
 from smc import analyze as smc_analyze
 from level_model import (swing_levels, reaction_zones, time_levels,
                          merge_swing_ob)
@@ -57,6 +58,8 @@ _VP_LAST_BAR: dict[tuple[str, str], object] = {}
 _SETUP_STATE: dict[str, str | None] = {}
 # 最近一次扫描的 setup 快照 (供等待区小时摘要)
 _LAST_SETUP: dict[str, dict] = {}
+# 每日 RS 候选池
+_RS_UNIVERSE: dict = {"date": None, "long": set(), "short": set()}
 # 等待区摘要上次发送时间
 _LAST_DIGEST_TS = 0.0
 
@@ -77,6 +80,9 @@ def _send_watch_digest(feishu, config, now_ts):
             continue
         m = snap.get("main") or {}
         if m.get("state") != "armed":
+            continue
+        if ((config.get("universe") or {}).get("enabled", True)
+                and snap.get("universe") not in (None, snap.get("bias"))):
             continue
         rows.append((float(m.get("dist_atr") or 99), snap, m))
     if not rows:
@@ -1241,6 +1247,27 @@ def _compute_rs_map(symbols, cache, config):
     return compute_rs_groups(closes, benches=cfg.get("benches"))
 
 
+def _refresh_universe(symbols, cache, config, rs_map=None):
+    """每日按 RS 选多头/空头候选池 (UTC 日期变更时刷新)"""
+    cfg = (config or {}).get("universe") or {}
+    if not cfg.get("enabled", True):
+        return None
+    today = datetime.utcnow().date()
+    if _RS_UNIVERSE.get("date") == today and _RS_UNIVERSE.get("long"):
+        return _RS_UNIVERSE
+    if rs_map is None:
+        rs_map = _compute_rs_map(symbols, cache, config)
+    if not rs_map:
+        return None
+    pools = select_universe(rs_map, int(cfg.get("long_n", 20)),
+                            int(cfg.get("short_n", 20)))
+    _RS_UNIVERSE.update({"date": today, "long": pools["long"],
+                         "short": pools["short"]})
+    logger.info(f"[universe] {today} long={len(pools['long'])} "
+                f"short={len(pools['short'])}")
+    return _RS_UNIVERSE
+
+
 def _rs_with_dir(rs, bg):
     """给 RS 补方向对齐分 (按 bias 取符号)"""
     out = dict(rs or {})
@@ -1254,7 +1281,7 @@ def _rs_with_dir(rs, bg):
     return out
 
 
-def _select_pushes(warnings, max_per_side=5):
+def _select_pushes(warnings, max_per_side=5, require_universe=False):
     """评级排序: A 全推; B 仅区内; 多空各最多 N 个"""
     gord = {"A": 3, "B": 2, "C": 1, "D": 0}
     rows = []
@@ -1267,6 +1294,9 @@ def _select_pushes(warnings, max_per_side=5):
         main_z = (item.get("setup") or {}).get("main") or {}
         bias = (item.get("background") or {}).get("bias")
         if bias not in ("long", "short"):
+            continue
+        # 每日候选池: 池外或方向不匹配不进推荐
+        if require_universe and item.get("universe") != bias:
             continue
         # B 级只在价格已进入主区域时推送
         if grade == "B" and main_z.get("state") != "inside":
@@ -1602,6 +1632,12 @@ def do_scan(
         rs_map = _compute_rs_map(symbols, cache, config)
     except Exception as e:
         logger.debug(f"rs map: {e}")
+    # 每日 RS 候选池
+    univ = None
+    try:
+        univ = _refresh_universe(symbols, cache, config, rs_map)
+    except Exception as e:
+        logger.debug(f"universe: {e}")
 
     def _clean_df(df):
         """防御: 时间戳排序 + 去重 (KlineCache 曾有乱序/重复污染) — 返回 (df, dup_count, last_ts)"""
@@ -1866,6 +1902,11 @@ def do_scan(
             if vp_warns:
                 warns = (warns or []) + vp_warns
             warns = _merge_warnings(warns or [], tfs)
+            # 每日候选池归属 (多/空/池外)
+            univ_side = None
+            if univ:
+                univ_side = ("long" if sym in univ["long"]
+                             else "short" if sym in univ["short"] else None)
             # ── 背景/setup 过滤: 只推与 bias 同向且区域就位的预警 ──
             sf_cfg = (config.get("alerts") or {}).get("setup_filter") or {}
             bg_bias = (bg or {}).get("bias")
@@ -1878,10 +1919,19 @@ def do_scan(
                 prev_st = _SETUP_STATE.get(sym)
                 st_now = main_z.get("state")
                 _SETUP_STATE[sym] = st_now
+                # 池外方向不推方向性预警 (仍记录, 供对比)
+                if univ:
+                    if bg_bias in ("long", "short") and univ_side != bg_bias:
+                        warns = [w for w in (warns or [])
+                                 if w.get("level") == "L3"
+                                 or "穿透" in str(w.get("type", ""))]
+                        logger.debug(f"[shadow] {sym} bias={bg_bias} "
+                                     f"pool={univ_side} (not pushed)")
                 # 状态变化才推: 等待→接近 (L1), 接近→区内 (L2)
                 if (sf_cfg.get("push_zone_entry", True) and main_z
                         and st_now != prev_st
-                        and st_now in ("approaching", "inside")):
+                        and st_now in ("approaching", "inside")
+                        and (univ is None or univ_side == bg_bias)):
                     side_cn = ("多" if main_z.get("side") == "support"
                                else "空")
                     if st_now == "inside":
@@ -1909,6 +1959,7 @@ def do_scan(
                     "decision": (bg or {}).get("decision"),
                     "main": (setup or {}).get("main"),
                     "rs": _rs_with_dir(rs_map.get(sym), bg),
+                    "universe": univ_side,
                     "price": float((tfs.get("1h") or {}).get("price") or 0),
                 }
             except Exception:
@@ -1960,6 +2011,7 @@ def do_scan(
                         "background": bg,
                         "setup": setup,
                         "rs": _rs_with_dir(rs_map.get(sym), bg),
+                        "universe": univ_side,
                         "diag": diag}
                 item["score"] = _opportunity_score(item)
                 warnings[sym] = item
@@ -2852,7 +2904,10 @@ async def async_main():
                 # ── 评级排序: A 全推; B 仅区内; 多空各最多 max_per_side 个 ──
                 img_cfg = config.get("feishu_image", {})
                 max_side = int(img_cfg.get("max_per_side", 5))
-                picked = _select_pushes(warnings, max_side)
+                picked = _select_pushes(
+                    warnings, max_side,
+                    require_universe=bool(
+                        (config.get("universe") or {}).get("enabled", True)))
                 count = len(picked)
 
                 def _row_line(r):

@@ -193,13 +193,17 @@ def compute_market_rs(closes, bench="BTC/USDT:USDT",
     btc = mat[bench]
     bvol = vol[bench]
 
-    # ① 波动归一超额 (z 单位)
-    excess = None
+    # ① 波动归一超额 (z 单位); 历史不足的周期按剩余权重归一
+    num = None
+    den = None
     for h, w in zip(horizons, weights):
         rz = (mat / mat.shift(h) - 1.0).div(vol * np.sqrt(h))
         bz = (btc / btc.shift(h) - 1.0) / (bvol * np.sqrt(h))
-        e = rz.sub(bz, axis=0) * w
-        excess = e if excess is None else excess + e
+        e = rz.sub(bz, axis=0)
+        valid = e.notna().astype(float) * w
+        num = e.fillna(0.0) * w if num is None else num + e.fillna(0.0) * w
+        den = valid if den is None else den + valid
+    excess = num.div(den.replace(0, np.nan))
     mom_pct = excess.rank(axis=1, pct=True) * 100.0
 
     # ② 上下捕获 (自身波动单位): 高波动不会天然 up/down 都更高
@@ -334,3 +338,45 @@ def verdict(score):
     if score <= 40:
         return "不利"
     return "中性"
+
+
+def select_universe(rs_map, long_n=20, short_n=20):
+    """按方向质量选每日候选池
+
+    多头池 = long_quality 前 N; 空头池 = short_quality 前 N。
+    两侧重叠时归到分数更高的一侧, 再从排名补位。
+    返回 {"long": set, "short": set}
+    """
+    items = []
+    for sym, rs in (rs_map or {}).items():
+        lq = direction_score(rs, "long")
+        sq = direction_score(rs, "short")
+        if lq is None or sq is None:
+            continue
+        items.append((sym, float(lq), float(sq)))
+    if not items:
+        return {"long": set(), "short": set()}
+    long_rank = sorted(items, key=lambda x: -x[1])
+    short_rank = sorted(items, key=lambda x: -x[2])
+    lset = {x[0] for x in long_rank[:long_n]}
+    sset = {x[0] for x in short_rank[:short_n]}
+    scores = {s: (lq, sq) for s, lq, sq in items}
+    for sym in list(lset & sset):
+        lq, sq = scores[sym]
+        if lq >= sq:
+            sset.discard(sym)
+        else:
+            lset.discard(sym)
+    for sym, lq, sq in long_rank:
+        if len(lset) >= long_n:
+            break
+        if sym in lset or sym in sset:
+            continue
+        lset.add(sym)
+    for sym, lq, sq in short_rank:
+        if len(sset) >= short_n:
+            break
+        if sym in lset or sym in sset:
+            continue
+        sset.add(sym)
+    return {"long": lset, "short": sset}

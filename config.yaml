@@ -73,6 +73,12 @@ chart:
   clean_lower_panels: true           # classic 模式: 1H/15M 精简
 
 # 基础预警周期 (日线只做 4H 叠加, 不单独报警)
+# 每日 RS 候选池: 先按标的质量筛 N 多 / N 空, 再在池内找形态
+universe:
+  enabled: true
+  long_n: 20
+  short_n: 20
+
 # 标的层质量: 双基准相对强弱 (BTC + 等权篮子), 1D/3D/7D/14D
 relative_strength:
   enabled: true

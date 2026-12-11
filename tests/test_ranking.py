@@ -8,11 +8,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import main  # noqa: E402
 
 
-def item(grade, score, bias="short", state="inside"):
+def item(grade, score, bias="short", state="inside", universe=None):
     return {
         "score": {"grade": grade, "score": score},
         "background": {"bias": bias},
         "setup": {"main": {"state": state}},
+        "universe": universe,
     }
 
 
@@ -42,3 +43,13 @@ def test_sort_by_grade_then_score():
     w = {"A1": item("A", 76), "B1": item("B", 74), "A2": item("A", 99)}
     got = [r["sym"] for r in main._select_pushes(w)]
     assert got == ["A2", "A1", "B1"]
+
+
+def test_require_universe():
+    w = {
+        "IN/USDT": item("A", 90, "short", "inside", "short"),
+        "OUT/USDT": item("A", 95, "short", "inside", None),
+        "WRONG/USDT": item("A", 99, "long", "inside", "short"),
+    }
+    got = [r["sym"] for r in main._select_pushes(w, 5, require_universe=True)]
+    assert got == ["IN/USDT"]

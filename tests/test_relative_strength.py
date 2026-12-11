@@ -106,3 +106,13 @@ def test_vol_normalization_removes_high_vol_bias():
     # 归一后超额 z 应几乎相同; 原始口径下 HIGH 会是 LOW 的 3 倍
     assert abs(out["HIGH"]["excess"] - out["LOW"]["excess"]) < 0.2
     assert out["HIGH"]["beta"] > 2.5 and out["LOW"]["beta"] < 1.5
+
+
+def test_select_universe_sizes_and_overlap():
+    rs = {}
+    for i in range(60):
+        rs[f"S{i}"] = {"mom_pct": 100 - i * 1.5, "asym_pct": 100 - i * 1.5}
+    out = rsm.select_universe(rs, long_n=20, short_n=20)
+    assert len(out["long"]) == 20 and len(out["short"]) == 20
+    assert out["long"].isdisjoint(out["short"])
+    assert "S0" in out["long"] and "S59" in out["short"]
