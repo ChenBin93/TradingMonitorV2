@@ -161,7 +161,7 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
         st = {"fresh": "新", "touched": "触", "filled": "填",
               "broken": "破"}.get(z.get("status"), "")
         labels.append((y, f"{tf}{z.get('label', 'SMC')}"
-                          f"{('·' + st) if st else ''}", col))
+                          f"{('·' + st) if st else ''}", col, _px(y)))
     for lv in (context_levels or []):
         try:
             p = float(lv["price"])
@@ -172,7 +172,7 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
         col = C_DAILY
         dist = abs(p - price) / atr if atr > 0 else 0
         labels.append((p, f"{lv.get('tf', '')}{lv.get('label', '位')} "
-                          f"{_px(p)} ({dist:.1f}ATR)", col))
+                          f"{_px(p)} ({dist:.1f}ATR)", col, _px(p)))
     for lv in (levels or []):
         try:
             p = float(lv["price"])
@@ -183,7 +183,7 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
         col = C_SUP if lv.get("side") == "support" else C_RES
         dist = abs(p - price) / atr if atr > 0 else 0
         labels.append((p, f"{lv.get('tf', '')}{lv.get('label', '位')} "
-                          f"{_px(p)} ({dist:.1f}ATR)", col))
+                          f"{_px(p)} ({dist:.1f}ATR)", col, _px(p)))
     _place_labels(axL, labels, lo, hi)
 
     axL.axhline(price, color="#ffffff", linewidth=1.0, alpha=0.8, zorder=6)
@@ -277,19 +277,25 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
 
 
 def _place_labels(ax, labels, lo, hi, x=0.02, gap_frac=0.075):
-    """左栏单列标签: 按价格排序, 重叠时向下错开; 放不下就跳过"""
+    """左栏单列标签: 按价格排序, 重叠时向下错开; 放不下就降级为右端纯价格签"""
     yspan = max(hi - lo, 1e-9)
     placed: list[float] = []
-    for y, text, col in sorted(labels, key=lambda t: -t[0]):
+    for y, text, col, short in sorted(labels, key=lambda t: -t[0]):
         ly = y
         for _ in range(10):
             if all(abs(ly - p) >= gap_frac * yspan for p in placed):
                 break
             ly -= gap_frac * yspan
-        # 不向上跨越其它标签; 放不下或偏离太远就跳过
-        if ly < lo + 0.02 * yspan:
-            continue
-        if abs(ly - y) > 0.12 * yspan:
+        skip = (ly < lo + 0.02 * yspan
+                or abs(ly - y) > 0.12 * yspan)
+        if skip:
+            # 主标签放不下: 至少保留价格, 避免图上出现无名线
+            if short:
+                ax.text(0.985, y, short, color=col, fontsize=6.2,
+                        va="center", ha="right", zorder=5, clip_on=True,
+                        bbox=dict(boxstyle="round,pad=0.06",
+                                  facecolor="#262b38", edgecolor="none",
+                                  alpha=0.78))
             continue
         ly = min(max(ly, lo + 0.02 * yspan), hi - 0.02 * yspan)
         placed.append(ly)
