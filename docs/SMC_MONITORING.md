@@ -25,7 +25,7 @@ K 线时间戳 = bar 开盘；只用已收盘 bar。
 4. 区域默认取该 K 线 `high-low`（`use_body: true` 时取实体）
 5. 位移过滤：突破段幅度 ≥ `min_disp_atr`；区域宽度 ≤ `max_zone_atr`
 
-OB 在突破 bar 收盘确认（`created_at = 突破 bar`），不使用突破后的数据。
+OB 在突破 bar 收盘确认（`created_at = 突破 bar`）。若首次 BOS 时位移/宽度不达标，**不消费该 swing**：后续 bar 位移继续扩大、达标时再确认（`created_at = 达标 bar`，`origin_at` 仍是原反向 K 线），不使用未来数据。
 
 ## 2. 价格行为状态（`status`）
 

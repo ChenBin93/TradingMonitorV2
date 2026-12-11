@@ -220,6 +220,15 @@ def test_smc_vp_confluence_tag():
     assert len(ev) == 1 and "叠HVN" in ev[0]["desc"]
 
 
+def test_ob_delayed_displacement_confirmation():
+    # 第一次 BOS 位移不足时不消费 swing; 后续 bar 位移够了再确认 OB
+    df = pd.concat([_ob_df(), mk([[111, 125, 110, 124]])], ignore_index=True)
+    z = smc.detect_ob(df, smc._atr(df),
+                      cfg={"ob": {"min_disp_atr": 5.0}})
+    assert not any(x.created_at == 48 for x in z)
+    assert any(x.created_at == 49 and x.side == "bullish" for x in z)
+
+
 def test_analyze_shape_and_dedupe():
     df = _fvg_df()
     out = smc.analyze(df, tf="1h")

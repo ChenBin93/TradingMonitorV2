@@ -255,6 +255,7 @@ def detect_ob(df, atr, cfg=None):
                 and b - act_hi[0] <= int(c["max_swing_age"])
                 and cc[b] > act_hi[1]):
             j = _last_opposite(o, cc, b, int(c["lookback"]), True)
+            made = False
             if j is not None:
                 zl, zh = (min(o[j], cc[j]), max(o[j], cc[j])) if c["use_body"] \
                     else (float(l[j]), float(h[j]))
@@ -270,13 +271,17 @@ def detect_ob(df, atr, cfg=None):
                         meta={"bos_price": float(act_hi[1]),
                               "disp_atr": float(disp / a),
                               "width_atr": float(width / a)}))
-            act_hi = None
+                    made = True
+            # 只有 OB 真正成立才消费 swing; 位移不足时保留, 后续 bar 继续重试
+            if made:
+                act_hi = None
 
         # 空头 BOS
         if (act_lo is not None
                 and b - act_lo[0] <= int(c["max_swing_age"])
                 and cc[b] < act_lo[1]):
             j = _last_opposite(o, cc, b, int(c["lookback"]), False)
+            made = False
             if j is not None:
                 zl, zh = (min(o[j], cc[j]), max(o[j], cc[j])) if c["use_body"] \
                     else (float(l[j]), float(h[j]))
@@ -292,7 +297,9 @@ def detect_ob(df, atr, cfg=None):
                         meta={"bos_price": float(act_lo[1]),
                               "disp_atr": float(disp / a),
                               "width_atr": float(width / a)}))
-            act_lo = None
+                    made = True
+            if made:
+                act_lo = None
     return out[-int(c["max_zones"]):]
 
 
