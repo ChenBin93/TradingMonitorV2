@@ -277,10 +277,15 @@ def compute_market_rs(closes, bench="BTC/USDT:USDT",
 
 # 资产分类: 相对强弱只在同类内比较 (币 vs BTC, 股 vs SPY, 金属 vs XAU)
 METAL_SYMBOLS = {"XAU", "XAG", "XPT", "XPD", "XCU"}
+COMMODITY_SYMBOLS = {"CL", "BZ", "NG", "GC", "SI", "HG", "PL", "PA",
+                     "ZC", "ZS", "ZW", "KC", "SB", "CT", "LE", "HE"}
 EQUITY_SYMBOLS = {
     "NVDA", "TSLA", "QQQ", "SPY", "INTC", "MU", "AMD", "GOOGL", "RKLB",
     "ORCL", "WDC", "AAPL", "MRVL", "TSM", "HOOD", "PLTR", "META", "MSFT",
     "AMZN", "EWY", "NFLX", "COIN", "MSTR",
+    # 代币化股票 / ETF (OKX 上以 USDT 永续形式出现)
+    "ANTHROPIC", "SPCX", "KORU", "SKHYNIX", "SNDK", "SOXL", "SOXS",
+    "TQQQ", "SQQQ", "IWM", "DIA", "ARKK", "OPENAI", "SPACEX",
 }
 DEFAULT_BENCH = {"crypto": "BTC/USDT:USDT",
                  "equity": "SPY/USDT:USDT",
@@ -291,6 +296,8 @@ def asset_class(symbol):
     ticker = str(symbol).split("/")[0].split(":")[0].upper()
     if ticker in METAL_SYMBOLS:
         return "metal"
+    if ticker in COMMODITY_SYMBOLS:
+        return "commodity"
     if ticker in EQUITY_SYMBOLS:
         return "equity"
     return "crypto"
@@ -340,7 +347,7 @@ def verdict(score):
     return "中性"
 
 
-def select_universe(rs_map, long_n=20, short_n=20):
+def select_universe(rs_map, long_n=20, short_n=20, exclude=()):
     """按方向质量选每日候选池
 
     多头池 = long_quality 前 N; 空头池 = short_quality 前 N。
@@ -348,7 +355,10 @@ def select_universe(rs_map, long_n=20, short_n=20):
     返回 {"long": set, "short": set}
     """
     items = []
+    skip = set(exclude or ())
     for sym, rs in (rs_map or {}).items():
+        if sym in skip:
+            continue
         lq = direction_score(rs, "long")
         sq = direction_score(rs, "short")
         if lq is None or sq is None:
