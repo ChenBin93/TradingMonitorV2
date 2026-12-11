@@ -99,6 +99,7 @@ alerts:
     keep_l3: true           # L3 结构穿透始终保留
     push_zone_entry: true   # 等待→接近 (L1)、接近→区内 (L2) 各推一次
   watch_digest_minutes: 60  # 等待区 (armed) 摘要间隔
+  push_dedup_minutes: 30    # 同一标的同样内容的最短重推间隔
 
 # 预警图表推送 (需飞书应用开通 im:resource 权限; 全图表化一条消息)
 feishu_image:

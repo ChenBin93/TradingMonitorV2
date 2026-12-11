@@ -53,3 +53,19 @@ def test_require_universe():
     }
     got = [r["sym"] for r in main._select_pushes(w, 5, require_universe=True)]
     assert got == ["IN/USDT"]
+
+
+def test_filter_repeats():
+    row = {"sym": "A", "grade": "A", "score": 90,
+           "main": {"tf": "15M", "bottom": 100.0, "top": 101.0,
+                    "state": "inside", "atr": 1.0},
+           "item": {"warns": [{"level": "L2", "type": "触碰", "price": 100.5}]}}
+    st = {}
+    assert len(main._filter_repeats([row], st, 1000, 1800)) == 1
+    # 同样内容 + 冷却内 → 跳过
+    assert main._filter_repeats([row], st, 2000, 1800) == []
+    # 冷却结束 → 重推
+    assert len(main._filter_repeats([row], st, 3000, 1800)) == 1
+    # 状态变化 → 立即推
+    row2 = {**row, "main": {**row["main"], "state": "approaching"}}
+    assert len(main._filter_repeats([row2], st, 3100, 1800)) == 1

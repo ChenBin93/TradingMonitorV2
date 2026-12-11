@@ -58,6 +58,9 @@ _VP_LAST_BAR: dict[tuple[str, str], object] = {}
 _SETUP_STATE: dict[str, str | None] = {}
 # 最近一次扫描的 setup 快照 (供等待区小时摘要)
 _LAST_SETUP: dict[str, dict] = {}
+# 推送去重: sym -> (签名, 上次推送时间)
+_PUSH_STATE: dict[str, tuple] = {}
+_L3_STATE: dict[tuple, float] = {}
 # 每日 RS 候选池
 _RS_UNIVERSE: dict = {"date": None, "long": set(), "short": set()}
 # 等待区摘要上次发送时间
@@ -1289,6 +1292,35 @@ def _rs_with_dir(rs, bg):
     out["dir_score"] = d
     out["dir_bias"] = bias
     out["dir_verdict"] = rs_verdict(d)
+    return out
+
+
+def _push_signature(r):
+    """推送内容签名: 等级/区域(0.1ATR 桶)/状态/主预警
+
+    不含分数与精确价格 — 它们每轮都会小幅变化, 否则去重失效。
+    """
+    m = r.get("main") or {}
+    a = max(float(m.get("atr") or 1.0), 1e-9)
+    top = max(r["item"].get("warns") or [{"level": "L1"}],
+              key=lambda x: x.get("level", "L1"))
+    return (r.get("grade"), m.get("tf"),
+            round(float(m.get("bottom") or 0) / a, 1),
+            round(float(m.get("top") or 0) / a, 1),
+            m.get("state"), top.get("level"), top.get("type"),
+            round(float(top.get("price") or 0) / a, 1))
+
+
+def _filter_repeats(rows, state, now_ts, cooldown=1800):
+    """内容未变且在冷却期内 → 不重复推送"""
+    out = []
+    for r in rows:
+        sig = _push_signature(r)
+        prev = state.get(r["sym"])
+        if prev and prev[0] == sig and now_ts - prev[1] < cooldown:
+            continue
+        state[r["sym"]] = (sig, now_ts)
+        out.append(r)
     return out
 
 
@@ -2982,6 +3014,16 @@ async def async_main():
                         (config.get("universe") or {}).get("enabled", True)))
                 count = len(picked)
 
+                dedup_min = float((config.get("alerts") or {}).get(
+                    "push_dedup_minutes", 30))
+                now_ts = time.time()
+                picked = _filter_repeats(picked, _PUSH_STATE, now_ts,
+                                         dedup_min * 60)
+                for sym in list(_PUSH_STATE):
+                    if sym not in warnings:
+                        _PUSH_STATE.pop(sym, None)
+                count = len(picked)
+
                 def _row_line(r):
                     m = r["main"]
                     side_cn = "空" if r["bias"] == "short" else "多"
@@ -3019,6 +3061,11 @@ async def async_main():
                     for w in item.get("warns") or []:
                         if (w.get("level") == "L3"
                                 or "穿透" in str(w.get("type", ""))):
+                            key = (sym, w.get("tf"), w.get("type"),
+                                   round(float(w.get("price") or 0), 6))
+                            if now_ts - _L3_STATE.get(key, 0) < dedup_min * 60:
+                                continue
+                            _L3_STATE[key] = now_ts
                             l3_lines.append(
                                 f"⚠ {item['_short']} {w.get('tf', '')} "
                                 f"{w.get('desc', '')}")
