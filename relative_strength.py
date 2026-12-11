@@ -277,3 +277,31 @@ def compute_rs_groups(closes, benches=None, min_cols=3, **kwargs):
         out.update(compute_market_rs(
             sub, bench=bench, min_cols=min(min_cols, len(sub)), **kwargs))
     return out
+
+
+def direction_score(rs, bias):
+    """方向对齐的标的质量 (0-100)
+
+    多头 = 0.5*mom + 0.5*asym          (比大盘强 + 抗跌)
+    空头 = 0.35*(100-mom) + 0.65*(100-asym)  (比大盘弱 + 跌得更狠)
+    """
+    if not rs or bias not in ("long", "short"):
+        return None
+    mom = rs.get("mom_pct")
+    asym = rs.get("asym_pct")
+    if mom is None or asym is None:
+        return None
+    if bias == "long":
+        return round(0.5 * float(mom) + 0.5 * float(asym), 1)
+    return round(0.35 * (100.0 - float(mom))
+                 + 0.65 * (100.0 - float(asym)), 1)
+
+
+def verdict(score):
+    if score is None:
+        return ""
+    if score >= 60:
+        return "有利"
+    if score <= 40:
+        return "不利"
+    return "中性"

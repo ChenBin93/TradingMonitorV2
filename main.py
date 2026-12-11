@@ -21,7 +21,8 @@ from utils import setup_logging, start_health_server, fmt_price
 from support_resistance import find_swing_levels, find_recent_extremes, get_nearest_levels
 from volume_profile import compute_volume_profile, get_nearest_nodes, vp_events
 from market_state import compute_market_state, scene_of, SCENE_WR, SCENE_BOOST
-from relative_strength import compute_rs, compute_rs_groups
+from relative_strength import (compute_rs, compute_rs_groups,
+                               direction_score, verdict as rs_verdict)
 from smc import analyze as smc_analyze
 from level_model import (swing_levels, reaction_zones, time_levels,
                          merge_swing_ob)
@@ -85,11 +86,15 @@ def _send_watch_digest(feishu, config, now_ts):
     lines = ["⏳ 等待区 (每小时摘要)"]
     for dist, snap, m in rows[:5]:
         side = "空" if snap["bias"] == "short" else "多"
+        rs = snap.get("rs") or {}
+        rs_s = ""
+        if rs.get("dir_score") is not None:
+            rs_s = f" · {side}质{rs['dir_score']:.0f}"
         lines.append(
             f"{snap.get('short', '')} {side}({snap.get('source', '')}) "
             f"{m.get('tf', '')} {_px(float(m['bottom']))}-"
             f"{_px(float(m['top']))} {dist:.1f}ATR "
-            f"{m.get('label', '')} RR{(m.get('rr') or 0):.1f}")
+            f"{m.get('label', '')} RR{(m.get('rr') or 0):.1f}{rs_s}")
     feishu.send("\n".join(lines))
     _LAST_DIGEST_TS = now_ts
 
@@ -1118,6 +1123,11 @@ def _send_warning_chart(cache: KlineCache, sym: str,
             if rs.get("mom_pct") is not None:
                 rs_s = (f"  |  RS {rs['mom_pct']:.0f}"
                         f"/{rs.get('asym_pct', 0):.0f} {rs.get('div', '')}")
+                if rs.get("dir_score") is not None:
+                    side_cn = ("多" if rs.get("dir_bias") == "long"
+                               else "空")
+                    rs_s += (f" · {side_cn}质{rs['dir_score']:.0f}"
+                             f"({rs.get('dir_verdict', '')})")
             header = (f"{short} {_px(hdr_price)}  |  "
                       f"方向 {bias_cn}({bg.get('bias_source', '—')})  |  "
                       f"1H{_TREND_CN.get(b1, b1)} / "
@@ -1229,6 +1239,19 @@ def _compute_rs_map(symbols, cache, config):
     if len(closes) < 5:
         return {}
     return compute_rs_groups(closes, benches=cfg.get("benches"))
+
+
+def _rs_with_dir(rs, bg):
+    """给 RS 补方向对齐分 (按 bias 取符号)"""
+    out = dict(rs or {})
+    if not out:
+        return out
+    bias = (bg or {}).get("bias")
+    d = direction_score(out, bias)
+    out["dir_score"] = d
+    out["dir_bias"] = bias
+    out["dir_verdict"] = rs_verdict(d)
+    return out
 
 
 def _select_pushes(warnings, max_per_side=5):
@@ -1885,6 +1908,7 @@ def do_scan(
                     "source": (bg or {}).get("bias_source"),
                     "decision": (bg or {}).get("decision"),
                     "main": (setup or {}).get("main"),
+                    "rs": _rs_with_dir(rs_map.get(sym), bg),
                     "price": float((tfs.get("1h") or {}).get("price") or 0),
                 }
             except Exception:
@@ -1935,7 +1959,7 @@ def do_scan(
                                if info.get("vp")},
                         "background": bg,
                         "setup": setup,
-                        "rs": rs_map.get(sym) or {},
+                        "rs": _rs_with_dir(rs_map.get(sym), bg),
                         "diag": diag}
                 item["score"] = _opportunity_score(item)
                 warnings[sym] = item
@@ -2841,6 +2865,9 @@ async def async_main():
                     rs_s = (f" RS{rs['mom_pct']:.0f}/{rs.get('asym_pct', 0):.0f}"
                             f" {rs.get('div', '')}"
                             if rs.get("mom_pct") is not None else "")
+                    if rs.get("dir_score") is not None:
+                        rs_s += (f"·{rs['dir_score']:.0f}"
+                                 f"({rs.get('dir_verdict', '')})")
                     return (f"{r['grade']} {r['score']:.0f} {icon} "
                             f"{r['item']['_short']} {side_cn}({src}) "
                             f"{m.get('tf', '')} "

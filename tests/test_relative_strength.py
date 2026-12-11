@@ -58,3 +58,31 @@ def test_insufficient_data_returns_empty():
     closes = {f"S{i}": pd.Series(np.linspace(1, 2, 900), index=idx)
               for i in range(3)}
     assert rsm.compute_market_rs(closes) == {}
+
+
+def test_direction_score_signs():
+    strong = {"mom_pct": 90, "asym_pct": 80}
+    weak = {"mom_pct": 10, "asym_pct": 20}
+    # 多头要强; 空头要弱
+    assert rsm.direction_score(strong, "long") > 80
+    assert rsm.direction_score(weak, "long") < 20
+    assert rsm.direction_score(weak, "short") > 80
+    assert rsm.direction_score(strong, "short") < 20
+
+
+def test_direction_score_asym_weight_for_short():
+    # 同样 mom=50, asym 低对空头更重要 (0.65 权重)
+    low_asym = {"mom_pct": 50, "asym_pct": 10}
+    hi_asym = {"mom_pct": 50, "asym_pct": 90}
+    assert (rsm.direction_score(low_asym, "short")
+            - rsm.direction_score(hi_asym, "short")) > 50
+    assert rsm.direction_score(None, "short") is None
+    assert rsm.direction_score({"mom_pct": 50, "asym_pct": 50},
+                               "neutral") is None
+
+
+def test_verdict_thresholds():
+    assert rsm.verdict(70) == "有利"
+    assert rsm.verdict(50) == "中性"
+    assert rsm.verdict(20) == "不利"
+    assert rsm.verdict(None) == ""
