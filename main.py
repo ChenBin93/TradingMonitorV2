@@ -899,8 +899,19 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                         for x in (src or [])]
 
             def _zns(src, label, n=2):
-                return [{**z, "tf": label} for z in (src or [])
-                        if z.get("status") in ("fresh", "touched")][:n]
+                out = []
+                seen = set()
+                for z in (src or []):
+                    if z.get("status") not in ("fresh", "touched"):
+                        continue
+                    key = (z.get("label"), z.get("side"))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    out.append({**z, "tf": label})
+                    if len(out) >= n:
+                        break
+                return out
 
             atr4 = (float(_atr_series(df4_raw)[-1])
                     if df4_raw is not None and len(df4_raw) > 1 else 0.0)
@@ -962,7 +973,8 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                 "/tmp/charts",
                 f"{sym.replace('/', '_').replace(':', '_')}_ladder.png")
             path = make_ladder_panel(panels, sym, out_path,
-                                     header=header, footer=footer)
+                                     header=header, footer=footer,
+                                     ref_price=hdr_price)
         else:
             path = make_chart(d, sym, tf, levels=levels,
                               alerts=alerts, bb=bb, ma60=ma60, info=info,

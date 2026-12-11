@@ -93,7 +93,8 @@ def _collect_events(smc_info, tf):
 # ── 单行绘制 ─────────────────────────────────────────────────
 def _draw_row(axL, axR, df, tf, atr, n_bars=48,
               levels=None, zones=None, context_levels=None,
-              context_zones=None, events=None, vol_mult=2.0):
+              context_zones=None, events=None, vol_mult=2.0,
+              ref_price=None):
     d0 = df.copy()
     if "timestamp" in d0.columns:
         d0 = d0.set_index("timestamp")
@@ -107,7 +108,7 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
     c = d["close"].to_numpy(float)
     v = d["volume"].to_numpy(float) if "volume" in d.columns else np.ones(len(d))
     x = np.arange(len(d))
-    price = float(c[-1])
+    price = float(ref_price) if ref_price is not None else float(c[-1])
 
     lo, hi = float(np.nanmin(l)), float(np.nanmax(h))
     near = 2.5 * atr if atr > 0 else (hi - lo) * 2
@@ -159,7 +160,7 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
         tf = z.get("tf", "")
         st = {"fresh": "新", "touched": "触", "filled": "填",
               "broken": "破"}.get(z.get("status"), "")
-        labels.append((y, f"{tf} {z.get('label', 'SMC')}"
+        labels.append((y, f"{tf}{z.get('label', 'SMC')}"
                           f"{('·' + st) if st else ''}", col))
     for lv in (context_levels or []):
         try:
@@ -170,8 +171,8 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
             continue
         col = C_DAILY
         dist = abs(p - price) / atr if atr > 0 else 0
-        labels.append((p, f"{lv.get('tf', '')} {lv.get('label', '位')} "
-                          f"{_px(p)} · {dist:.1f}ATR", col))
+        labels.append((p, f"{lv.get('tf', '')}{lv.get('label', '位')} "
+                          f"{_px(p)} ({dist:.1f}ATR)", col))
     for lv in (levels or []):
         try:
             p = float(lv["price"])
@@ -181,12 +182,12 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
             continue
         col = C_SUP if lv.get("side") == "support" else C_RES
         dist = abs(p - price) / atr if atr > 0 else 0
-        labels.append((p, f"{lv.get('tf', '')} {lv.get('label', '位')} "
-                          f"{_px(p)} · {dist:.1f}ATR", col))
+        labels.append((p, f"{lv.get('tf', '')}{lv.get('label', '位')} "
+                          f"{_px(p)} ({dist:.1f}ATR)", col))
     _place_labels(axL, labels, lo, hi)
 
     axL.axhline(price, color="#ffffff", linewidth=1.0, alpha=0.8, zorder=6)
-    axL.text(0.52, price, f"● 现价 {_px(price)}", color="#ffffff",
+    axL.text(0.72, price, f"● 现价 {_px(price)}", color="#ffffff",
              fontsize=8.5, va="center", ha="center", fontweight="bold",
              zorder=8, bbox=dict(boxstyle="round,pad=0.12",
                                  facecolor="#262b38", edgecolor="#ffffff",
@@ -275,28 +276,27 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
         lambda t, _p: f"-{int(len(d) - 1 - t)}" if t < len(d) - 1 else "0"))
 
 
-def _place_labels(ax, labels, lo, hi, x=0.02, gap_frac=0.05):
-    """左栏单列标签: 按价格排序, 重叠时向下/向上错开, 并画细引线"""
+def _place_labels(ax, labels, lo, hi, x=0.02, gap_frac=0.075):
+    """左栏单列标签: 按价格排序, 重叠时向下错开; 放不下就跳过"""
     yspan = max(hi - lo, 1e-9)
     placed: list[float] = []
     for y, text, col in sorted(labels, key=lambda t: -t[0]):
         ly = y
-        for _ in range(8):
+        for _ in range(10):
             if all(abs(ly - p) >= gap_frac * yspan for p in placed):
                 break
             ly -= gap_frac * yspan
+        # 不向上跨越其它标签; 放不下或偏离太远就跳过
         if ly < lo + 0.02 * yspan:
-            ly = y
-            for _ in range(8):
-                if all(abs(ly - p) >= gap_frac * yspan for p in placed):
-                    break
-                ly += gap_frac * yspan
+            continue
+        if abs(ly - y) > 0.12 * yspan:
+            continue
         ly = min(max(ly, lo + 0.02 * yspan), hi - 0.02 * yspan)
         placed.append(ly)
-        ax.text(x, ly, text, color=col, fontsize=6.8, va="center",
+        ax.text(x, ly, text, color=col, fontsize=6.5, va="center",
                 ha="left", zorder=5, clip_on=True,
                 bbox=dict(boxstyle="round,pad=0.09", facecolor="#262b38",
-                          edgecolor="none", alpha=0.78))
+                          edgecolor="none", alpha=0.82))
         if abs(ly - y) > 0.012 * yspan:
             ax.plot([0.96, 0.96], [y, ly], color=col, linewidth=0.4,
                     alpha=0.55, zorder=2)
@@ -358,15 +358,17 @@ def _draw_right_level(ax, lv, role, lo, hi):
 def make_ladder_chart(df, symbol, tf, atr, out_path, n_bars=48,
                       levels=None, zones=None, context_levels=None,
                       context_zones=None, events=None,
-                      header="", footer="", vol_mult=2.0):
+                      header="", footer="", vol_mult=2.0,
+                      ref_price=None):
     _setup_font()
     fig = plt.figure(figsize=(11.0, 5.8), facecolor=C_BG)
-    gs = fig.add_gridspec(1, 2, width_ratios=[1.05, 2.25], wspace=0.02,
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.1, 2.2], wspace=0.02,
                           left=0.03, right=0.93, top=0.86, bottom=0.10)
     axL = fig.add_subplot(gs[0])
     axR = fig.add_subplot(gs[1], sharey=axL)
     _draw_row(axL, axR, df, tf, atr, n_bars, levels, zones,
-              context_levels, context_zones, events, vol_mult)
+              context_levels, context_zones, events, vol_mult,
+              ref_price=ref_price)
     axR.set_ylabel(tf.upper(), color=C_TEXT, fontsize=8)
     if header:
         fig.text(0.01, 0.965, header, color=C_TEXT, fontsize=10,
@@ -383,7 +385,7 @@ def make_ladder_chart(df, symbol, tf, atr, out_path, n_bars=48,
 
 # ── 多周期单图 (3行) ─────────────────────────────────────────
 def make_ladder_panel(panels, symbol, out_path, header="", footer="",
-                      n_bars=48, vol_mult=2.0):
+                      n_bars=48, vol_mult=2.0, ref_price=None):
     """panels: [{tf, df, atr, levels, zones, context_levels,
                  context_zones, events}, ...]"""
     _setup_font()
@@ -392,7 +394,7 @@ def make_ladder_panel(panels, symbol, out_path, header="", footer="",
         return ""
     fig = plt.figure(figsize=(11.0, 4.0 * n + 1.2), facecolor=C_BG)
     hr = [1.15] + [1.0] * (n - 1)
-    gs = fig.add_gridspec(n, 2, width_ratios=[1.0, 2.55],
+    gs = fig.add_gridspec(n, 2, width_ratios=[1.12, 2.45],
                           height_ratios=hr, left=0.03, right=0.93,
                           top=0.94, bottom=0.07, hspace=0.18, wspace=0.02)
     for i, p in enumerate(panels):
@@ -401,7 +403,7 @@ def make_ladder_panel(panels, symbol, out_path, header="", footer="",
         _draw_row(axL, axR, p["df"], p.get("tf", ""), p.get("atr", 0.0),
                   n_bars, p.get("levels"), p.get("zones"),
                   p.get("context_levels"), p.get("context_zones"),
-                  p.get("events"), vol_mult)
+                  p.get("events"), vol_mult, ref_price=ref_price)
         axR.set_ylabel(p.get("tf", "").upper(), color=C_TEXT, fontsize=8)
     if header:
         fig.text(0.01, 0.985, header, color=C_TEXT, fontsize=10,
