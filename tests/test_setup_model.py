@@ -46,3 +46,63 @@ def test_distance_first_then_quality():
     out = sm.select([near, far], [], "short", 100.0)
     assert out["main"]["bottom"] == 100.5
     assert out["alternate"]["bottom"] == 102.0
+
+
+def w(side, price, level="L2"):
+    return {"side": side, "price": price, "level": level, "tf": "1h",
+            "type": "接近", "desc": "x"}
+
+
+def _setup(state_main="approaching"):
+    main = {"tf": "1H", "bottom": 100.0, "top": 101.0, "side": "resistance",
+            "state": state_main, "dist_atr": 0.4}
+    return {"main": main, "alternate": None, "candidates": []}
+
+
+def test_filter_warns_matches_bias_side():
+    kept, dropped = sm.filter_warns(
+        [w("resistance", 100.5), w("support", 99.0)],
+        "short", _setup(), 1.0, {})
+    assert len(kept) == 1 and kept[0]["price"] == 100.5
+    assert dropped == 1
+
+
+def test_filter_warns_requires_zone_proximity():
+    kept, dropped = sm.filter_warns(
+        [w("resistance", 110.0), w("resistance", 100.5)],
+        "short", _setup(), 1.0, {"max_dist_atr": 0.6})
+    assert [x["price"] for x in kept] == [100.5]
+    assert dropped == 1
+
+
+def test_filter_warns_drops_when_zone_armed():
+    kept, dropped = sm.filter_warns(
+        [w("resistance", 100.5)], "short", _setup("armed"), 1.0, {})
+    assert kept == [] and dropped == 1
+
+
+def test_filter_warns_keeps_l3():
+    kept, _ = sm.filter_warns(
+        [w("support", 90.0, "L3")], "short", _setup(), 1.0, {"keep_l3": True})
+    assert len(kept) == 1
+
+
+def test_filter_warns_no_bias_drops_all():
+    kept, dropped = sm.filter_warns(
+        [w("resistance", 100.5)], None, _setup(), 1.0, {})
+    assert kept == [] and dropped == 1
+
+
+def test_filter_warns_neutral_keeps_only_break():
+    kept, dropped = sm.filter_warns(
+        [w("resistance", 100.5), w("support", 90.0, "L3")],
+        "neutral", _setup(), 1.0, {})
+    assert [x["level"] for x in kept] == ["L3"]
+    assert dropped == 1
+
+
+def test_filter_warns_drops_stateless_events():
+    ww = {"side": None, "price": None, "level": "L1", "type": "布林",
+          "tf": "4h", "desc": "接近布林下轨"}
+    kept, dropped = sm.filter_warns([ww], "short", _setup(), 1.0, {})
+    assert kept == [] and dropped == 1

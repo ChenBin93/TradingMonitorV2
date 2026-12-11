@@ -43,6 +43,7 @@ live_trader（`--mode paper` 默认；`okx` 模式会真实下单）：
 - 分类型关键位（`level_model.py`）：swing 结构位（确认 pivot）、reaction 反应位（≥2 触、间隔>4 根）、time 时间位（前日/前周 high/low）；swing 落在 OB ±0.2 ATR 内合并为 swing+OB；报警侧按同价/同向合并跨周期与结构+反应，图面再合并同价标签并限 5 条/面板。
 - 背景层（`bias_model.py`）：默认顺 1H 结构趋势；进入 4H/1D 关键区域后暂停 1H 顺势，等 1H 明确反转（收盘破 swing ±0.2ATR + 下一根 hold + 新反向 pivot）；4H 为 range 时向 1D 要方向；1H 已与 HTF 同向则 `HTF_aligned`，逆 HTF 才等 `HTF_reversal_confirmed`；1D 区域优先；时间位不算 HTF 区域。输出 `item["background"]` 的 bias/bias_source/decision/zone。
 - 区域选择（`setup_model.py`）：只选与 bias 同向、4 ATR 内、宽度 ≤3 ATR 的活跃区域；结构+OB/FVG > 结构+反应 > 纯 OB/FVG > 纯反应（2 触反应位只在没有结构/OB 时当主区域）；主区域先按距离，备选为同侧更外侧；时间位只做 confluence。输出 `item["setup"]` 的主/备选。
+- 推送过滤（`config.yaml` 的 `alerts.setup_filter`，`setup_model.filter_warns`）：只推与 `bias` 同向、且落在 setup 主/备区域 ±0.6 ATR 内的预警；主/备都还是 `armed` 时不报；背景中性只留 L3/结构穿透；无方向的状态类预警（布林/量能）丢弃；价格首次进入主区域单独推一条“进入区域”（`_SETUP_STATE` 去重）。被过滤事件仍可在图上看到。
 - 加信号：在 `signals.py` 写 `_check_*` 并在 `SIGNALS` 注册；富化标记集中在 `_enrich_alert`。
 - `config.yaml` 管自选/指标参数/持仓监控（`position.enabled` 默认 false，需 OKX API key）。
 - 美股代币仅美盘 UTC 13:30-21:00 推送，金属/币 24h；显示时间为北京时间。

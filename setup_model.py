@@ -224,3 +224,80 @@ def select(zones, time_levels, bias, price, max_dist=4.0):
         if alternate is None and rest:
             alternate = rest[0]
     return {"main": main, "alternate": alternate, "candidates": cands}
+
+
+def warn_side(w):
+    """预警方向: support/resistance; 无法判定返回空串"""
+    s = str(w.get("side", "")).lower()
+    if s in ("support", "支撑", "bullish"):
+        return "support"
+    if s in ("resistance", "阻力", "bearish"):
+        return "resistance"
+    return ""
+
+
+def filter_warns(warns, bias, setup, atr, cfg=None):
+    """按背景方向 + setup 区域过滤预警
+
+    规则:
+      - bias 非多/空: 丢弃方向性预警
+      - 只保留与 bias 同向的预警 (多→支撑, 空→阻力)
+      - 预警价须落在主/备区域 ±max_dist_atr 内
+      - 主/备都还是 armed (未接近): 不报方向性预警
+      - L3 结构穿透按 keep_l3 直接保留
+    返回 (kept, dropped)
+    """
+    cfg = cfg or {}
+    kept, dropped = [], 0
+    if not warns:
+        return kept, dropped
+    keep_l3 = bool(cfg.get("keep_l3", True))
+    if bias not in ("long", "short"):
+        # 背景中性: 只留结构穿透事件
+        for w in warns:
+            if keep_l3 and (w.get("level") == "L3"
+                            or "穿透" in str(w.get("type", ""))):
+                kept.append(w)
+            else:
+                dropped += 1
+        return kept, dropped
+    want = "support" if bias == "long" else "resistance"
+    max_d = float(cfg.get("max_dist_atr", 0.6))
+
+    zones = []
+    for key in ("main", "alternate"):
+        z = (setup or {}).get(key)
+        if not z:
+            continue
+        if z.get("state") not in ("approaching", "inside"):
+            continue
+        zones.append(z)
+
+    for w in warns:
+        side = warn_side(w)
+        price = w.get("price")
+        typ = str(w.get("type", ""))
+        is_break = w.get("level") == "L3" or "穿透" in typ
+        if is_break and keep_l3:
+            kept.append(w)
+            continue
+        if side and side != want:
+            dropped += 1
+            continue
+        if not side or price is None:
+            # 无方向的状态类预警 (布林/量能等) 与区域交易无关
+            dropped += 1
+            continue
+        if not zones:
+            dropped += 1
+            continue
+        hit = any(
+            float(z["bottom"]) - max_d * atr
+            <= float(price)
+            <= float(z["top"]) + max_d * atr
+            for z in zones)
+        if hit:
+            kept.append(w)
+        else:
+            dropped += 1
+    return kept, dropped

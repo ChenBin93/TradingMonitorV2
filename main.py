@@ -28,7 +28,8 @@ from level_model import (swing_levels, reaction_zones, time_levels,
 from bias_model import background as compute_background
 from setup_model import (from_levels as setup_levels,
                          from_smc as setup_smc,
-                         select as select_setup)
+                         select as select_setup,
+                         filter_warns as filter_setup_warns)
 import market_structure
 
 BJ_TZ = timezone(timedelta(hours=8))
@@ -49,6 +50,8 @@ _ZONE_SIDE_CN = {"support": "支撑", "resistance": "阻力"}
 _SMC_LAST_BAR: dict[tuple[str, str], object] = {}
 # VP (HVN/LVN/POC) 事件独立去重
 _VP_LAST_BAR: dict[tuple[str, str], object] = {}
+# setup 主区域状态 (用于"进入区域"单次提醒)
+_SETUP_STATE: dict[str, str | None] = {}
 
 
 def _bj_now() -> datetime:
@@ -1769,6 +1772,33 @@ def do_scan(
             if vp_warns:
                 warns = (warns or []) + vp_warns
             warns = _merge_warnings(warns or [], tfs)
+            # ── 背景/setup 过滤: 只推与 bias 同向且区域就位的预警 ──
+            sf_cfg = (config.get("alerts") or {}).get("setup_filter") or {}
+            bg_bias = (bg or {}).get("bias")
+            if sf_cfg.get("enabled", False) and (bg or {}).get("bias") is not None:
+                atr_f = float((tfs.get("1h") or {}).get("atr") or 1.0)
+                warns, n_drop = filter_setup_warns(
+                    warns or [], bg_bias, setup, atr_f, sf_cfg)
+                diag["filter"] = f"bias{bg_bias} drop{n_drop}"
+                main_z = (setup or {}).get("main") or {}
+                prev_st = _SETUP_STATE.get(sym)
+                _SETUP_STATE[sym] = main_z.get("state")
+                # 价格刚进入主区域: 单独推一条 (每区域一次)
+                if (sf_cfg.get("push_zone_entry", True)
+                        and main_z.get("state") == "inside"
+                        and prev_st != "inside"):
+                    side_cn = ("多" if main_z.get("side") == "support"
+                               else "空")
+                    warns = (warns or []) + [{
+                        "level": "L2", "type": "进入区域",
+                        "tf": main_z.get("tf", ""),
+                        "side": main_z.get("side"),
+                        "price": (float(main_z["bottom"])
+                                  + float(main_z["top"])) / 2,
+                        "desc": (f"{side_cn}单进入{main_z.get('tf', '')}"
+                                 f"主区域 {_px(float(main_z['bottom']))}-"
+                                 f"{_px(float(main_z['top']))}"),
+                        "src": "setup", "kind": "setup"}]
             if warns:
                 # 推荐标的多周期状态 (仅对预警标的计算 — 性能)
                 dow_h1 = ms_mod.compute_dow_info(df_1h)

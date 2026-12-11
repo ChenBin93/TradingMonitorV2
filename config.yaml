@@ -75,6 +75,13 @@ chart:
 # 基础预警周期 (日线只做 4H 叠加, 不单独报警)
 alerts:
   timeframes: ["1h", "4h"]
+  # 背景/setup 过滤: 只推与 bias 同向、且落在主/备区域附近的预警
+  setup_filter:
+    enabled: true
+    require_zone: true      # 无可用区域时不推方向性预警
+    max_dist_atr: 0.6       # 预警价需落在主/备区域 ±0.6 ATR 内
+    keep_l3: true           # L3 结构穿透始终保留
+    push_zone_entry: true   # 价格进入主区域时单独推一条
 
 # 预警图表推送 (需飞书应用开通 im:resource 权限; 全图表化一条消息)
 feishu_image:
