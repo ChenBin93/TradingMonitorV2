@@ -24,10 +24,14 @@ def compose(sym: str, tfs: dict) -> list[dict]:
         for tch in info.get("touches") or []:
             touched.add((tf, tch["side"]))
             side_cn = "支撑" if tch["side"] == "support" else "阻力"
+            lab = tch.get("label") or ""
+            desc = (f"触碰{lab}({side_cn}) {tch['price']:.5g}" if lab
+                    else f"触碰{side_cn}位 {tch['price']:.5g}")
             warns.append({
                 "level": "L2", "type": "触碰", "tf": tf,
                 "side": tch["side"], "price": tch["price"],
-                "desc": f"触碰{side_cn}位 {tch['price']:.5g}",
+                "kind": tch.get("kind", ""), "label": lab,
+                "desc": desc,
             })
     for tf, info in tfs.items():
         price = info.get("price")
@@ -43,10 +47,14 @@ def compose(sym: str, tfs: dict) -> list[dict]:
             lv = rel.get(side)
             if lv and lv["dist_atr"] <= APPROACH_ATR:
                 t = "酝酿" if low_vol else "接近"
+                lab = lv.get("label") or ""
+                side_cn = "支撑" if side == "support" else "阻力"
                 warns.append({
                     "level": "L1", "type": t, "tf": tf,
-                    "side": "支撑" if side == "support" else "阻力",
-                    "desc": f"{t}{'支撑' if side == 'support' else '阻力'} "
+                    "side": side_cn,
+                    "kind": lv.get("kind", ""), "label": lab,
+                    "desc": f"{t}{lab or side_cn}"
+                            f"{f'({side_cn})' if lab else ''} "
                             f"{lv['dist_atr']:.2f}ATR({lv['touch']}触)"
                             + ("·低波动" if low_vol else ""),
                 })
@@ -64,10 +72,14 @@ def compose(sym: str, tfs: dict) -> list[dict]:
                     })
         # L3: 突破
         for brk in info.get("breaks") or []:
+            lab = brk.get("label") or ""
+            side_cn = "支撑" if brk["side"] == "support" else "阻力"
             warns.append({
                 "level": "L3", "type": "突破", "tf": tf,
                 "side": brk["side"], "price": brk["price"],
-                "desc": f"突破{brk['side']}位 {brk['price']:.5g}",
+                "kind": brk.get("kind", ""), "label": lab,
+                "desc": (f"突破{lab}({side_cn}) {brk['price']:.5g}" if lab
+                         else f"突破{side_cn}位 {brk['price']:.5g}"),
             })
         # L2: 波动启动
         if info.get("vol_start"):

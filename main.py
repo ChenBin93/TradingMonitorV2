@@ -23,6 +23,8 @@ from volume_profile import compute_volume_profile, get_nearest_nodes, vp_events
 from market_state import compute_market_state, scene_of, SCENE_WR, SCENE_BOOST
 from relative_strength import compute_rs
 from smc import analyze as smc_analyze
+from level_model import (swing_levels, reaction_zones, time_levels,
+                         merge_swing_ob)
 import market_structure
 
 BJ_TZ = timezone(timedelta(hours=8))
@@ -590,22 +592,35 @@ def _send_warning_chart(cache: KlineCache, sym: str,
             logger.warning(f"Chart {sym}: {tf} 数据不足")
             return
         from market_phase import _atr_series
-        from key_levels import detect_levels, bollinger_bands
-        from chart import fused_levels
+        from key_levels import bollinger_bands
         d = df.copy()
         if "timestamp" in d.columns:
             d = d.sort_values("timestamp").reset_index(drop=True)
         atr = _atr_series(d)
         price_now = float(d["close"].iloc[-1])
         atr_now = float(atr[-1]) or 1.0
-        # 融合关键位: 成交量分布 HVN + swing 极点 (业界推荐, 资金聚集处)
-        levels = fused_levels(d, price_now, atr_now)
+        # 分类型关键位 (结构/反应/时间); 日线时间位需要日线 df
+        daily_lv = None
+        try:
+            _df4e = cache.get_df(sym, "4h")
+            if _df4e is not None and len(_df4e) >= 30:
+                daily_lv = market_structure.resample_daily(
+                    _df4e.copy().set_index("timestamp"))
+        except Exception:
+            daily_lv = None
+        levels = ([x.as_dict() for x in swing_levels(d, atr)]
+                  + [x.as_dict() for x in reaction_zones(d, atr)]
+                  + [x.as_dict() for x in time_levels(daily_lv, price_now, atr)]
+                  if daily_lv is not None else
+                  [x.as_dict() for x in swing_levels(d, atr)]
+                  + [x.as_dict() for x in reaction_zones(d, atr)])
         bb = bollinger_bands(d)
         ma60 = d["close"].rolling(60, min_periods=60).mean()
 
         # ── 15M 短线面板 (优先 cache 15m, 否则 5m 聚合) ──
         df15_raw = None
         levels_15m_chart = []
+        atr15_now = atr_now
         try:
             df15_raw = cache.get_df(sym, "15m")
             if df15_raw is None or len(df15_raw) < 60:
@@ -626,14 +641,18 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                     d15 = d15.sort_values("timestamp").reset_index(drop=True)
                 atr15 = _atr_series(d15)
                 atr15_now = float(atr15[-1]) or 1.0
-                levels_15m_chart = fused_levels(d15, price_now, atr15_now,
-                                                max_dist_pct=0.04)
+                levels_15m_chart = ([x.as_dict() for x in swing_levels(d15, atr15)]
+                                    + [x.as_dict() for x in reaction_zones(d15, atr15)])
+                if daily_lv is not None:
+                    levels_15m_chart += [x.as_dict() for x in
+                                         time_levels(daily_lv, price_now, atr15)]
         except Exception:
             pass
 
         # ── 日线 (4h resample, 大周期面板) — 独立取 4h, 不依赖 df4_raw ──
         df1d_raw = None
         levels_1d_chart = []
+        atr1d_now = atr_now
         try:
             _df4 = cache.get_df(sym, "4h")
             if _df4 is not None and len(_df4) >= 30:
@@ -649,14 +668,15 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                         d1d = d1d.sort_values("timestamp").reset_index(drop=True)
                     atr1d = _atr_series(d1d)
                     atr1d_now = float(atr1d[-1]) or 1.0
-                    levels_1d_chart = fused_levels(d1d, price_now, atr1d_now,
-                                                   max_dist_pct=0.10)
+                    levels_1d_chart = ([x.as_dict() for x in swing_levels(d1d, atr1d)]
+                                       + [x.as_dict() for x in reaction_zones(d1d, atr1d)])
         except Exception:
             pass
 
         # ── 4H 大周期 (辅助面板 + 关键位) ──
         df4_raw = None
         levels_4h_chart = []
+        atr4_now = atr_now
         try:
             df4_raw = cache.get_df(sym, "4h")
             if df4_raw is not None and len(df4_raw) >= 60:
@@ -665,10 +685,22 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                     d4 = d4.sort_values("timestamp").reset_index(drop=True)
                 atr4 = _atr_series(d4)
                 atr4_now = float(atr4[-1]) or 1.0
-                levels_4h_chart = fused_levels(d4, price_now, atr4_now,
-                                               max_dist_pct=0.06)
+                levels_4h_chart = ([x.as_dict() for x in swing_levels(d4, atr4)]
+                                   + [x.as_dict() for x in reaction_zones(d4, atr4)])
+                if daily_lv is not None:
+                    levels_4h_chart += [x.as_dict() for x in
+                                        time_levels(daily_lv, price_now, atr4)]
         except Exception:
             pass
+
+        # 图面同价合并 + 限条数 (报警侧已在 do_scan 合并)
+        levels = _display_levels(levels, price_now, atr_now, 5)
+        levels_15m_chart = _display_levels(levels_15m_chart, price_now,
+                                           atr15_now, 4)
+        levels_1d_chart = _display_levels(levels_1d_chart, price_now,
+                                          atr1d_now, 2)
+        levels_4h_chart = _display_levels(levels_4h_chart, price_now,
+                                          atr4_now, 5)
 
         # ── 每面板附加"距当前价最近的大周期位" (虚线参考) ──
         # 规则: 每个面板只叠加比它大的周期里, 距当前价最近的一条位
@@ -863,6 +895,12 @@ def _send_warning_chart(cache: KlineCache, sym: str,
         except Exception as e:
             logger.debug(f"SMC chart {sym}: {e}")
 
+        # 给与结构位重合的 OB/FVG 标签补 +swing
+        _tag_zone_swing(zones_chart.get("1h"), levels, atr_now)
+        _tag_zone_swing(zones_chart.get("4h"), levels_4h_chart, atr4_now)
+        _tag_zone_swing(zones_chart.get("15m"), levels_15m_chart, atr15_now)
+        _tag_zone_swing(zones_chart.get("1d"), levels_1d_chart, atr1d_now)
+
         # ── 成交量分布 (HVN/LVN/POC) — 可独立关闭 ──
         vp_chart = {}
         vp_cfg = (config or {}).get("volume_profile", {})
@@ -894,8 +932,11 @@ def _send_warning_chart(cache: KlineCache, sym: str,
             # ── 新形态: 一图三行 (左大纲 + 右K线) ──
             def _lvl(src, label):
                 return [{"price": x["price"], "side": x.get("side", ""),
-                         "tf": label,
-                         "label": "支撑" if x.get("side") == "support" else "阻力"}
+                         "tf": ("日线" if x.get("kind") == "time" else label),
+                         "label": x.get("label")
+                         or ("支撑" if x.get("side") == "support" else "阻力"),
+                         "band": x.get("band", 0.0),
+                         "kind": x.get("kind", "")}
                         for x in (src or [])]
 
             def _zns(src, label, n=2):
@@ -1124,6 +1165,224 @@ def _opportunity_score(item: dict) -> dict:
                       "reso": round(reso, 1), "trend": round(trend, 1)}}
 
 
+def _rel_from_levels(levels, price, atr):
+    """从分类型 Level 里取最近支撑/阻力 (供 early_warning.compose)"""
+    sup = res = None
+    for lv in levels:
+        if lv.side == "support" and lv.price <= price:
+            if sup is None or lv.price > sup.price:
+                sup = lv
+        elif lv.side == "resistance" and lv.price > price:
+            if res is None or lv.price < res.price:
+                res = lv
+    out = {}
+    for name, lv in (("support", sup), ("resistance", res)):
+        if lv is None:
+            continue
+        out[name] = {
+            "price": float(lv.price), "side": lv.side,
+            "touch": int(lv.touch), "band": float((lv.top - lv.bottom) / 2),
+            "dist_atr": abs(price - lv.price) / max(atr, 1e-9),
+            "kind": lv.kind, "label": lv.label,
+        }
+    return out
+
+
+def _touches_from_levels(levels, high, low, last_bar, lookback=3):
+    """最近 lookback 根内触碰的分类型位 (intrabar)"""
+    out = []
+    t0 = max(0, last_bar - lookback + 1)
+    for lv in levels:
+        for t in range(t0, last_bar + 1):
+            if low[t] <= lv.top and high[t] >= lv.bottom:
+                out.append({
+                    "price": float(lv.price), "side": lv.side,
+                    "touch": int(lv.touch),
+                    "band": float((lv.top - lv.bottom) / 2),
+                    "kind": lv.kind, "label": lv.label, "bar": t,
+                })
+                break
+    out.sort(key=lambda x: (x["bar"], x["price"]))
+    return out[:4]
+
+
+def _breaks_from_levels(levels, close, atr, last_bar, depth=0.5):
+    """收盘突破分类型位 (所有位, 不只最近一个)"""
+    c = float(close[last_bar])
+    a = float(atr[last_bar]) or 1.0
+    out = []
+    for lv in levels:
+        if lv.side == "support" and c < lv.bottom - depth * a:
+            out.append({
+                "price": float(lv.price), "side": "support",
+                "type": "支撑破", "depth": (lv.bottom - c) / a,
+                "kind": lv.kind, "label": lv.label,
+            })
+        elif lv.side == "resistance" and c > lv.top + depth * a:
+            out.append({
+                "price": float(lv.price), "side": "resistance",
+                "type": "阻力破", "depth": (c - lv.top) / a,
+                "kind": lv.kind, "label": lv.label,
+            })
+    return out
+
+
+def _merge_warnings(warns, tfs):
+    """同一价格/方向的预警合并 (跨周期 + 结构/反应 + 关键位/SMC)
+
+    合并后保留: 最高级别、最高周期为主; sources/also_tf 记录来源。
+    """
+    if not warns:
+        return []
+    atr = max(float((tfs.get("4h") or {}).get("atr") or 0),
+              float((tfs.get("1h") or {}).get("atr") or 0), 1e-9)
+    tol = 0.2 * atr
+
+    def _side(w):
+        s = str(w.get("side", "")).lower()
+        if s in ("support", "支撑", "bullish"):
+            return "support"
+        if s in ("resistance", "阻力", "bearish"):
+            return "resistance"
+        return ""
+
+    def _tf_pri(tf):
+        return {"日线": 0, "4h": 1, "1h": 2, "15m": 3}.get(tf, 9)
+
+    def _sev(w):
+        base = {"L3": 3, "L2": 2, "L1": 1}.get(w.get("level", "L1"), 0)
+        typ = w.get("type", "")
+        if "穿透" in typ:
+            base += 0.2
+        elif "拒绝" in typ or "回补" in typ:
+            base += 0.1
+        return base
+
+    def _src(w):
+        if w.get("src") == "smc":
+            return 2
+        if w.get("kind") == "swing+OB":
+            return 2
+        return 1
+
+    with_px, without = [], []
+    for w in warns:
+        side = _side(w)
+        price = w.get("price")
+        if not side or price is None:
+            without.append(w)
+        else:
+            with_px.append(w)
+
+    with_px.sort(key=lambda w: (_side(w), float(w["price"])))
+    clusters = []
+    for w in with_px:
+        side = _side(w)
+        price = float(w["price"])
+        if (clusters and _side(clusters[-1][-1]) == side
+                and abs(price - float(clusters[-1][-1]["price"])) <= tol):
+            clusters[-1].append(w)
+        else:
+            clusters.append([w])
+
+    merged = []
+    for g in clusters:
+        if len(g) == 1:
+            out = dict(g[0])
+            out.setdefault("sources", [out.get("kind") or out.get("src") or "level"])
+            out.setdefault("also_tf", [out.get("tf", "")])
+            merged.append(out)
+            continue
+        primary = max(g, key=lambda w: (-_tf_pri(w.get("tf", "")),
+                                        _sev(w), _src(w)))
+        out = dict(primary)
+        srcs = []
+        for w in g:
+            s = w.get("kind") or w.get("src") or "level"
+            if s not in srcs:
+                srcs.append(s)
+        out["sources"] = srcs
+        out["also_tf"] = sorted({w.get("tf", "") for w in g
+                                 if w.get("tf")})
+        out["level"] = max((w.get("level", "L1") for w in g),
+                           key=lambda x: {"L3": 3, "L2": 2, "L1": 1}.get(x, 0))
+        # 合并后把“共振来源”写进描述, 避免只看到主来源
+        src_cn = {"swing": "结构位", "reaction": "反应位",
+                  "time": "时间位", "OB": "OB", "FVG": "FVG",
+                  "swing+OB": "结构+OB"}
+        own = primary.get("kind") or primary.get("src") or "level"
+        extras = [src_cn[s] for s in srcs if s != own and s in src_cn]
+        if extras:
+            out["desc"] = out.get("desc", "") + " ·共振" + "/".join(
+                dict.fromkeys(extras))
+        merged.append(out)
+    return merged + without
+
+
+def _display_levels(levels, price, atr, max_total=5, max_each_side=2):
+    """图面用: 同价同向的多类型条目合并成一条, 再按距离取最近几条"""
+    if not levels:
+        return []
+    tol = 0.2 * atr
+    items = sorted(levels, key=lambda x: (x.get("side", ""),
+                                          float(x.get("price", 0))))
+    groups = []
+    for lv in items:
+        p = float(lv.get("price", 0))
+        side = lv.get("side", "")
+        if (groups and groups[-1][-1].get("side") == side
+                and abs(p - float(groups[-1][-1].get("price", 0))) <= tol):
+            groups[-1].append(lv)
+        else:
+            groups.append([lv])
+    pri = {"swing+OB": 5, "swing": 4, "reaction": 3, "time": 2}
+    out = []
+    for g in groups:
+        primary = max(g, key=lambda x: (pri.get(x.get("kind"), 0),
+                                        -abs(float(x.get("price", 0)) - price)))
+        labels = []
+        for x in g:
+            lab = x.get("label") or x.get("kind") or "位"
+            if lab not in labels:
+                labels.append(lab)
+        d = dict(primary)
+        d["label"] = "+".join(labels)
+        d["top"] = max(float(x.get("top", x.get("price", 0))) for x in g)
+        d["bottom"] = min(float(x.get("bottom", x.get("price", 0))) for x in g)
+        d["band"] = (d["top"] - d["bottom"]) / 2.0
+        out.append(d)
+    final = []
+    for side in ("support", "resistance"):
+        cand = [x for x in out if x.get("side") == side]
+        cand.sort(key=lambda x: abs(float(x.get("price", 0)) - price))
+        final += cand[:max_each_side]
+    final.sort(key=lambda x: abs(float(x.get("price", 0)) - price))
+    return final[:max_total]
+
+
+def _tag_zone_swing(zones, levels, atr, tol_atr=0.2):
+    """给与结构位重合的 OB/FVG 标签补 +swing (图面可读)"""
+    if not zones:
+        return
+    tol = tol_atr * atr
+    for z in zones:
+        zside = "support" if z.get("side") == "bullish" else "resistance"
+        try:
+            top, bottom = float(z["top"]), float(z["bottom"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        for lv in levels or []:
+            if lv.get("kind") not in ("swing", "swing+OB"):
+                continue
+            if lv.get("side") != zside:
+                continue
+            p = float(lv.get("price", 0))
+            if bottom - tol <= p <= top + tol:
+                if "+swing" not in z.get("label", ""):
+                    z["label"] = z.get("label", "OB") + "+swing"
+                break
+
+
 def do_scan(
     symbols: list[str],
     cache: KlineCache,
@@ -1172,6 +1431,12 @@ def do_scan(
             tfs: dict[str, dict] = {}
             diag: dict[str, str] = {}
             dow4h = ms_mod.compute_dow_info(df_4h)
+            daily = None
+            if df_4h is not None and len(df_4h) >= 60:
+                try:
+                    daily = ms_mod.resample_daily(df_4h)
+                except Exception:
+                    daily = None
             for tf, df in (("1h", df_1h), ("4h", df_4h)):
                 df, dup, last_ts = _clean_df(df)
                 if df is None or len(df) < 60:
@@ -1180,22 +1445,27 @@ def do_scan(
                 price = float(df["close"].values[-1])
                 atr_now = float(atr[-1]) or 1.0
                 n = len(df)
-                levels = detect_levels(df, atr)
+                # 分类型关键位: 结构位 + 反应位 + 时间位 (1H/4H)
+                sw = swing_levels(df, atr)
+                rz = reaction_zones(df, atr)
+                tl = (time_levels(daily, price, atr)
+                      if daily is not None else [])
+                levels_pre = sw + rz + tl
                 ma, up, lo_ = bollinger_bands(df)
                 z = vol_z(atr)
                 vstate = vol_state(z)
                 bbw = np.abs(up - lo_) / np.maximum(np.abs(ma), 1e-9)
-                rel = level_relation(price, levels, atr_now, n - 1)
+                rel = _rel_from_levels(levels_pre, price, atr_now)
                 prev_close = float(df["close"].values[-2]) if n >= 2 else price
                 tfs[tf] = {
                     "price": price,
                     "prev_close": prev_close,
                     "atr": atr_now,
                     "last_ts": last_ts,
+                    "levels": levels_pre,
                     "rel": rel,
-                    "touches": recent_touches(levels, df["high"].values,
-                                              df["low"].values, n - 1),
-                    "breaks": break_nearest(rel, df["close"].values, atr, n - 1),
+                    "touches": [],
+                    "breaks": [],
                     "bb": (float(ma[-1]), float(up[-1]), float(lo_[-1])),
                     "vol_state": vstate,
                     "squeeze": bool(squeeze(bbw)),
@@ -1223,56 +1493,75 @@ def do_scan(
                             tfs[tf]["smc"] = si
                     except Exception as e:
                         logger.debug(f"smc {sym} {tf}: {e}")
+                # SMC 完成后: 结构位与活跃 OB 合并, 再生成最终 touches/breaks
+                ob = ((tfs[tf].get("smc") or {}).get("zones") or [])
+                standalone, merged = merge_swing_ob(sw, ob, atr)
+                levels_all = standalone + merged + rz + tl
+                tfs[tf]["levels"] = levels_all
+                tfs[tf]["rel"] = _rel_from_levels(levels_all, price, atr_now)
+                tfs[tf]["touches"] = _touches_from_levels(
+                    levels_all, df["high"].values, df["low"].values, n - 1)
+                tfs[tf]["breaks"] = _breaks_from_levels(
+                    levels_all, df["close"].values, atr, n - 1)
                 diag[tf] = (f"p{price:.5g} bb({float(ma[-1]):.5g},{float(up[-1]):.5g},"
                             f"{float(lo_[-1]):.5g}) len{len(df)} dup{dup} "
+                            f"sw{len(sw)} rz{len(rz)} tl{len(tl)} "
                             f"last{str(last_ts)[:19]}")
-            if df_4h is not None and len(df_4h) >= 60:
+            if daily is not None and len(daily) >= 30:
                 try:
-                    daily = ms_mod.resample_daily(df_4h)
-                    if len(daily) >= 30:
-                        datr = _atr_series(daily)
-                        dprice = float(daily["close"].values[-1])
-                        datr_now = float(datr[-1]) or 1.0
-                        dn = len(daily)
-                        _dma, _dup, _dlo = bollinger_bands(daily)
-                        tfs["日线"] = {
-                            "price": dprice,
-                            "prev_close": (float(daily["close"].iloc[-2])
-                                           if len(daily) >= 2 else dprice),
-                            "atr": datr_now,
-                            "last_ts": daily.index[-1],
-                            "rel": level_relation(dprice, detect_levels(daily, datr),
-                                                   datr_now, dn - 1),
-                            "touches": [],
-                            "breaks": [],
-                            "bb": (float(_dma[-1]), float(_dup[-1]), float(_dlo[-1])),
-                            "vol_state": vol_state(vol_z(datr)),
-                            "squeeze": False,
-                            "vol_start": False,
-                        }
-                        vpt = None
-                        if vp_on and "日线" in vp_tfs:
-                            try:
-                                vpt = compute_volume_profile(
-                                    daily,
-                                    lookback=int(vp_cfg.get("lookback", 200)),
-                                    n_bins=int(vp_cfg.get("bins", 40)),
-                                    hvn_pct=float(vp_cfg.get("hvn_pct", 70)),
-                                    lvn_pct=float(vp_cfg.get("lvn_pct", 30)))
-                                if vpt:
-                                    tfs["日线"]["vp"] = vpt
-                            except Exception as e:
-                                logger.debug(f"vp {sym} 日线: {e}")
-                        if smc_on and "日线" in smc_tfs:
-                            try:
-                                si = smc_analyze(
-                                    daily, cfg=smc_cfg, tf="日线", price=dprice,
-                                    rel=tfs["日线"].get("rel"),
-                                    dow_dir=dow4h.get("daily_dir"), vp=vpt)
-                                if si["zones"]:
-                                    tfs["日线"]["smc"] = si
-                            except Exception as e:
-                                logger.debug(f"smc {sym} 日线: {e}")
+                    datr = _atr_series(daily)
+                    dprice = float(daily["close"].values[-1])
+                    datr_now = float(datr[-1]) or 1.0
+                    dn = len(daily)
+                    _dma, _dup, _dlo = bollinger_bands(daily)
+                    swd = swing_levels(daily, datr)
+                    rzd = reaction_zones(daily, datr)
+                    levels_d = swd + rzd
+                    rel_d = _rel_from_levels(levels_d, dprice, datr_now)
+                    tfs["日线"] = {
+                        "price": dprice,
+                        "prev_close": (float(daily["close"].iloc[-2])
+                                       if len(daily) >= 2 else dprice),
+                        "atr": datr_now,
+                        "last_ts": daily.index[-1],
+                        "levels": levels_d,
+                        "rel": rel_d,
+                        "touches": [],
+                        "breaks": [],
+                        "bb": (float(_dma[-1]), float(_dup[-1]), float(_dlo[-1])),
+                        "vol_state": vol_state(vol_z(datr)),
+                        "squeeze": False,
+                        "vol_start": False,
+                    }
+                    vpt = None
+                    if vp_on and "日线" in vp_tfs:
+                        try:
+                            vpt = compute_volume_profile(
+                                daily,
+                                lookback=int(vp_cfg.get("lookback", 200)),
+                                n_bins=int(vp_cfg.get("bins", 40)),
+                                hvn_pct=float(vp_cfg.get("hvn_pct", 70)),
+                                lvn_pct=float(vp_cfg.get("lvn_pct", 30)))
+                            if vpt:
+                                tfs["日线"]["vp"] = vpt
+                        except Exception as e:
+                            logger.debug(f"vp {sym} 日线: {e}")
+                    if smc_on and "日线" in smc_tfs:
+                        try:
+                            si = smc_analyze(
+                                daily, cfg=smc_cfg, tf="日线", price=dprice,
+                                rel=rel_d, dow_dir=dow4h.get("daily_dir"),
+                                vp=vpt)
+                            if si["zones"]:
+                                tfs["日线"]["smc"] = si
+                        except Exception as e:
+                            logger.debug(f"smc {sym} 日线: {e}")
+                    obd = ((tfs["日线"].get("smc") or {}).get("zones") or [])
+                    standalone, merged = merge_swing_ob(swd, obd, datr)
+                    levels_d = standalone + merged + rzd
+                    tfs["日线"]["levels"] = levels_d
+                    tfs["日线"]["rel"] = _rel_from_levels(
+                        levels_d, dprice, datr_now)
                 except Exception:
                     pass
             if not tfs:
@@ -1326,6 +1615,7 @@ def do_scan(
                     })
             if vp_warns:
                 warns = (warns or []) + vp_warns
+            warns = _merge_warnings(warns or [], tfs)
             if warns:
                 # 推荐标的多周期状态 (仅对预警标的计算 — 性能)
                 dow_h1 = ms_mod.compute_dow_info(df_1h)

@@ -43,7 +43,9 @@ def _setup_font():
 def _px(p):
     ap = abs(p)
     if ap >= 1000:
-        return f"{p / 1000:.1f}k"
+        if ap >= 100000:
+            return f"{p / 1000:.1f}k"
+        return f"{p / 1000:.2f}k"
     if ap >= 100:
         return f"{p:.0f}"
     if ap >= 1:
@@ -193,18 +195,24 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
                                  facecolor="#262b38", edgecolor="#ffffff",
                                  linewidth=0.4, alpha=0.9))
 
-    # 超出可见范围的上下文位, 按价格从高到低列在左上
-    off = [lv for lv in (context_levels or [])
-           if float(lv["price"]) < lo or float(lv["price"]) > hi]
-    off.sort(key=lambda lv: -float(lv["price"]))
-    for i, lv in enumerate(off[:3]):
+    # 超出可见范围的上下文位: 上方/下方各最多 1 个, 放角落
+    above = [lv for lv in (context_levels or [])
+             if float(lv["price"]) > hi]
+    below = [lv for lv in (context_levels or [])
+             if float(lv["price"]) < lo]
+    for lv, y, arrow in (
+            (min(above, key=lambda x: float(x["price"])) if above else None,
+             0.96, "↑"),
+            (max(below, key=lambda x: float(x["price"])) if below else None,
+             0.04, "↓")):
+        if lv is None:
+            continue
         p = float(lv["price"])
-        y = 0.96 - i * 0.06
-        arrow = "↑" if p > hi else "↓"
         axL.text(0.98, y, f"{lv.get('tf', '')}{lv.get('label', '位')} "
                           f"{_px(p)} {arrow}",
-                 color=C_DAILY, fontsize=6.5, va="top", ha="right",
-                 transform=axL.transAxes, alpha=0.9)
+                 color=C_DAILY, fontsize=6.5,
+                 va="top" if arrow == "↑" else "bottom",
+                 ha="right", transform=axL.transAxes, alpha=0.9)
 
     # ── 右: K线 ──
     axR.set_facecolor(C_BG)
@@ -277,36 +285,27 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
         lambda t, _p: f"-{int(len(d) - 1 - t)}" if t < len(d) - 1 else "0"))
 
 
-def _place_labels(ax, labels, lo, hi, x=0.02, gap_frac=0.075):
-    """左栏单列标签: 按价格排序, 重叠时向下错开; 放不下就降级为右端纯价格签"""
+def _place_labels(ax, labels, lo, hi, x=0.02, gap_frac=0.04):
+    """左栏标签按真实价格放置; 重叠时保留一个, 其余降级为右端价格签"""
     yspan = max(hi - lo, 1e-9)
     placed: list[float] = []
+    fallback: list[float] = []
     for y, text, col, short in sorted(labels, key=lambda t: -t[0]):
-        ly = y
-        for _ in range(10):
-            if all(abs(ly - p) >= gap_frac * yspan for p in placed):
-                break
-            ly -= gap_frac * yspan
-        skip = (ly < lo + 0.02 * yspan
-                or abs(ly - y) > 0.12 * yspan)
-        if skip:
-            # 主标签放不下: 至少保留价格, 避免图上出现无名线
-            if short:
+        if any(abs(y - p) < gap_frac * yspan for p in placed):
+            if short and not any(abs(y - p) < gap_frac * yspan
+                                 for p in fallback):
+                fallback.append(y)
                 ax.text(0.985, y, short, color=col, fontsize=6.2,
                         va="center", ha="right", zorder=5, clip_on=True,
                         bbox=dict(boxstyle="round,pad=0.06",
                                   facecolor="#262b38", edgecolor="none",
                                   alpha=0.78))
             continue
-        ly = min(max(ly, lo + 0.02 * yspan), hi - 0.02 * yspan)
-        placed.append(ly)
-        ax.text(x, ly, text, color=col, fontsize=6.5, va="center",
+        placed.append(y)
+        ax.text(x, y, text, color=col, fontsize=6.5, va="center",
                 ha="left", zorder=5, clip_on=True,
                 bbox=dict(boxstyle="round,pad=0.09", facecolor="#262b38",
                           edgecolor="none", alpha=0.82))
-        if abs(ly - y) > 0.012 * yspan:
-            ax.plot([0.96, 0.96], [y, ly], color=col, linewidth=0.4,
-                    alpha=0.55, zorder=2)
 
 
 def _draw_ladder_zone(ax, z, role):

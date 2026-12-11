@@ -29,6 +29,7 @@ live_trader（`--mode paper` 默认；`okx` 模式会真实下单）：
 - live_trader：`python3 -m pytest live_trader/tests/test_rules_signal.py -q`；其余是脚本：`python3 live_trader/tests/test_replay_e2e.py` / `python3 live_trader/tests/test_bb60_alignment.py` / `python3 live_trader/tests/test_bbml_signal_alignment.py`（后两者需 `data/backtest.db`，bbml 对拍还需本地 `bb_ml_reversion/`）
 - 监控 SMC：`python3 -m pytest tests/test_smc.py -q`（FVG/OB 因果检测、状态、事件去重）
 - 监控量分布：`python3 -m pytest tests/test_volume_profile.py -q`（HVN/LVN/POC/VAH-VAL、窗口因果、事件）
+- 关键位模型：`python3 -m pytest tests/test_level_model.py -q`（swing/reaction/time、结构+OB 合并）
 
 ## 监控系统（main.py）
 - 每 5 分钟对齐已收盘 5m bar：`indicators.compute` → `relative_strength` → `signals` → `main.py _enrich_alert`（富化）→ `market_state.scene_of` → `chart.py` 出图 → 飞书。
@@ -36,6 +37,7 @@ live_trader（`--mode paper` 默认；`okx` 模式会真实下单）：
 - SMC 订单区域（FVG/OB）：`smc.py`（因果检测 + 触碰/拒绝/穿透状态）→ `do_scan` 追加预警 → `chart.py` 区域矩形。定义与配置见 `docs/SMC_MONITORING.md`，开关在 `config.yaml` 的 `smc` 段。描述性监控，不作方向/edge 结论。
 - 成交量分布（HVN/LVN/POC/VAH-VAL）：`volume_profile.py`（向量化，尾部 lookback，窗口因果）→ `do_scan` 追加行为预警 → `chart.py` 叠加；SMC 区域与 HVN/LVN 重叠时打 `叠HVN`/`LVN` 标签。见 `docs/VOLUME_PROFILE_MONITORING.md`，开关在 `config.yaml` 的 `volume_profile` 段。**不是逐笔订单流**。**2026-12-10 起默认关闭**（`enabled: false`）：量分布只作入场参考，不做持续监控；代码/测试保留可恢复。
 - 图表布局（2026-12-11）：默认 `chart.style: ladder` — 一图三行（4H/1H/15M），每行左“价格大纲”+右 K 线，行内共用价格轴，共用一个顶部状态栏/底部事件栏；每行最多 3 条事件；不画成交量，放量 K 线用黄点标（≥2x）。`chart.style: classic` 回退旧四面板图。基础预警 `alerts.timeframes: ["1h","4h"]`、SMC `alert_timeframes: ["1h","4h"]`，日线只作背景不单独报警。
+- 分类型关键位（`level_model.py`）：swing 结构位（确认 pivot）、reaction 反应位（≥2 触、间隔>4 根）、time 时间位（前日/前周 high/low）；swing 落在 OB ±0.2 ATR 内合并为 swing+OB；报警侧按同价/同向合并跨周期与结构+反应，图面再合并同价标签并限 5 条/面板。
 - 加信号：在 `signals.py` 写 `_check_*` 并在 `SIGNALS` 注册；富化标记集中在 `_enrich_alert`。
 - `config.yaml` 管自选/指标参数/持仓监控（`position.enabled` 默认 false，需 OKX API key）。
 - 美股代币仅美盘 UTC 13:30-21:00 推送，金属/币 24h；显示时间为北京时间。
