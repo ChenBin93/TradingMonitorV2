@@ -1426,8 +1426,12 @@ def _select_pushes(warnings, max_per_side=5, require_universe=False):
     return out
 
 
-def _attach_rr(setup, tfs, atr):
-    """给 setup 主/备选补 stop/target/rr (目标 = 下一个反向 HTF 位/区域)"""
+def _attach_rr(setup, tfs, atr, atr_buf=None):
+    """给 setup 主/备选补 stop/target/rr
+
+    目标 = 下一个反向 HTF 位/区域;
+    止损 = 区域远端 + 0.3 × atr_buf (统一用 15M ATR, 贴近区域边缘)。
+    """
     if not setup:
         return
     for key in ("main", "alternate"):
@@ -1435,13 +1439,14 @@ def _attach_rr(setup, tfs, atr):
         if not z:
             continue
         a = float(z.get("atr") or atr or 0) or 1.0
+        buf = float(atr_buf or atr or 0) or 1.0
         short = z.get("side") == "resistance"
         try:
             entry = float(z["price"])
             bottom, top = float(z["bottom"]), float(z["top"])
         except (KeyError, TypeError, ValueError):
             continue
-        stop = top + 0.3 * a if short else bottom - 0.3 * a
+        stop = top + 0.3 * buf if short else bottom - 0.3 * buf
         targets = []
         for tf in ("4h", "日线", "1h"):
             info = tfs.get(tf) or {}
@@ -1931,12 +1936,14 @@ def do_scan(
                         atr1, price1, levels=lv1)
                     tl1 = time_levels(daily, price1, atr1) if daily is not None else []
                     tl15 = []
+                    a15 = 0.0
                     df15 = cache.get_df(sym, "15m")
                     if df15 is not None and len(df15) >= 60:
                         d15 = df15.copy()
                         if "timestamp" in d15.columns:
                             d15 = d15.sort_values("timestamp").reset_index(drop=True)
                         atr15 = _atr_series(d15)
+                        a15 = float(atr15[-1])
                         p15 = float(d15["close"].iloc[-1])
                         sw15 = swing_levels(d15, atr15)
                         rz15 = reaction_zones(d15, atr15)
@@ -1960,7 +1967,7 @@ def do_scan(
                             tl15 = time_levels(daily, p15, atr15)
                     setup = select_setup(zones, tl1 + tl15,
                                          bg["bias"], price1, max_dist=4.0)
-                    _attach_rr(setup, tfs, atr1)
+                    _attach_rr(setup, tfs, atr1, a15 or atr1)
             except Exception as e:
                 logger.debug(f"setup {sym}: {e}")
             # 5M PA: 只用于推送时机
