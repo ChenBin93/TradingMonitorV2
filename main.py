@@ -1165,16 +1165,33 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                       f"({bg.get('bias_source', '—')}) · {trend_s} · {dec_s}"
                       f"{rs_s}\n")
             if mz:
+                lv_s = ""
+                if mz.get("stop") is not None and mz.get("target") is not None:
+                    lv_s = (f" · 入{_px(float(mz['price']))}"
+                            f" 止{_px(float(mz['stop']))}"
+                            f" 标{_px(float(mz['target']))}")
                 header += (f"主 {mz.get('tf', '')} {mz.get('label', '')} "
                            f"{_px(float(mz['bottom']))}-"
                            f"{_px(float(mz['top']))} "
                            f"{_SETUP_STATE_CN.get(mz.get('state'), '')}"
+                           f"{lv_s}"
                            f" · RR{(mz.get('rr') or 0):.1f}"
                            f" · {grade}{score_v:.0f}")
             else:
                 header += "无 setup"
             act = _action(mz)
             act_color = _ACTION_STYLE.get(act, ("#8c8c8c",))[0]
+            if mz and mz.get("stop") is not None and mz.get("target") is not None:
+                tfz = str(mz.get("tf", ""))
+                want = ("1H" if "1H" in tfz else
+                        "15M" if "15M" in tfz else
+                        "4H" if "4H" in tfz else None)
+                trade = [(float(mz["price"]), "入", "#e6e6e6"),
+                         (float(mz["stop"]), "止", "#ff4d4f"),
+                         (float(mz["target"]), "标", "#52c41a")]
+                for p in panels:
+                    if p.get("tf") == want:
+                        p["trade"] = trade
             all_ev = []
             for p in panels:
                 all_ev += p.get("events") or []
@@ -3138,11 +3155,17 @@ async def async_main():
                     rs = r["item"].get("rs") or {}
                     rs_s = (f" · RS{rs['mom_pct']:.0f}"
                             if rs.get("mom_pct") is not None else "")
+                    lv_s = ""
+                    if m.get("stop") is not None and m.get("target") is not None:
+                        lv_s = (f" · 入{_px(float(m['price']))}"
+                                f" 止{_px(float(m['stop']))}"
+                                f" 标{_px(float(m['target']))}")
                     rest = (f"{r['item']['_short']} {side_cn} "
                             f"{r['grade']}{r['score']:.0f} · "
                             f"{m.get('tf', '')} "
                             f"{_px(float(m['bottom']))}-{_px(float(m['top']))} "
                             f"{_SETUP_STATE_CN.get(m.get('state'), '')}"
+                            f"{lv_s}"
                             f" · RR{(m.get('rr') or 0):.1f}{rs_s}"
                             f" · {r.get('reason', '')}"
                             f"{_position_ref(cache, config, r['sym'])}")

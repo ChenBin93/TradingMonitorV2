@@ -114,7 +114,7 @@ def _prune(items, atr, price, max_n, max_atr):
 def _draw_row(axL, axR, df, tf, atr, n_bars=48,
               levels=None, zones=None, context_levels=None,
               context_zones=None, events=None, vol_mult=2.0,
-              ref_price=None, max_levels=3):
+              ref_price=None, max_levels=3, trade=None):
     d0 = df.copy()
     if "timestamp" in d0.columns:
         d0 = d0.set_index("timestamp")
@@ -155,6 +155,13 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
         if _near(p):
             lo, hi = min(lo, p), max(hi, p)
     far_setup = []
+    for price, _lab, _col in (trade or []):
+        try:
+            price = float(price)
+        except (TypeError, ValueError):
+            continue
+        if _near(price):
+            lo, hi = min(lo, price), max(hi, price)
     for z in (zones or []) + (context_zones or []):
         if z.get("top") is None or z.get("bottom") is None:
             continue
@@ -318,6 +325,20 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
                  bbox=dict(boxstyle="round,pad=0.08", facecolor=C_BG,
                            edgecolor=col, linewidth=0.35, alpha=0.8))
 
+    # 交易价位: 入 / 止 / 标
+    for tp, lab, col in (trade or []):
+        try:
+            tp = float(tp)
+        except (TypeError, ValueError):
+            continue
+        if not (lo <= tp <= hi):
+            continue
+        axR.axhline(tp, color=col, linewidth=1.0, linestyle="--",
+                    alpha=0.9, zorder=4.5)
+        axR.text(len(d) - 0.6, tp, lab, color=col, fontsize=6.5,
+                 ha="right", va="bottom", zorder=8,
+                 bbox=dict(boxstyle="round,pad=0.08", facecolor=C_BG,
+                           edgecolor=col, linewidth=0.3, alpha=0.85))
     axR.axhline(price, color="#ffffff", linewidth=0.8, alpha=0.65,
                 linestyle=":", zorder=4)
     axR.set_xlim(-0.6, len(d) - 0.4)
@@ -503,7 +524,8 @@ def make_ladder_panel(panels, symbol, out_path, header="", footer="",
                   n_bars, p.get("levels"), p.get("zones"),
                   p.get("context_levels"), p.get("context_zones"),
                   p.get("events"), vol_mult, ref_price=ref_price,
-                  max_levels=p.get("max_levels", 3))
+                  max_levels=p.get("max_levels", 3),
+                  trade=p.get("trade"))
         axR.set_ylabel(p.get("tf", "").upper(), color=C_TEXT, fontsize=8)
     if header:
         fig.text(0.01, 0.985, header, color=C_TEXT, fontsize=10,
