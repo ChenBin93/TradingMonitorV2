@@ -55,17 +55,45 @@ def test_require_universe():
     assert got == ["IN/USDT"]
 
 
-def test_filter_repeats():
-    row = {"sym": "A", "grade": "A", "score": 90,
+def test_filter_repeats_and_reason():
+    row = {"sym": "A", "grade": "A", "score": 90, "bias": "short", "pa": {},
            "main": {"tf": "15M", "bottom": 100.0, "top": 101.0,
                     "state": "inside", "atr": 1.0},
-           "item": {"warns": [{"level": "L2", "type": "触碰", "price": 100.5}]}}
+           "item": {"warns": [{"level": "L2", "type": "触碰",
+                               "price": 100.5}]}}
     st = {}
-    assert len(main._filter_repeats([row], st, 1000, 1800)) == 1
-    # 同样内容 + 冷却内 → 跳过
-    assert main._filter_repeats([row], st, 2000, 1800) == []
-    # 冷却结束 → 重推
-    assert len(main._filter_repeats([row], st, 3000, 1800)) == 1
-    # 状态变化 → 立即推
+    out = main._filter_repeats([row], st, 1000, 0)
+    assert len(out) == 1 and out[0]["reason"] == "首推"
+    # 同样内容 → 不推
+    assert main._filter_repeats([row], st, 2000, 0) == []
+    # 状态变化 → 立即推并说明
     row2 = {**row, "main": {**row["main"], "state": "approaching"}}
-    assert len(main._filter_repeats([row2], st, 3100, 1800)) == 1
+    out = main._filter_repeats([row2], st, 2100, 0)
+    assert len(out) == 1 and "状态" in out[0]["reason"]
+    # 新 PA → 即使内容相同也推
+    row3 = {**row, "pa": {"name": "看跌pin", "dir": "short",
+                          "bar_ts": "t1"}}
+    out = main._filter_repeats([row3], st, 2200, 0)
+    assert len(out) == 1 and out[0]["reason"] == "PA 看跌pin"
+    # 同一根 PA 不重复
+    assert main._filter_repeats([row3], st, 2300, 0) == []
+    # 反向 PA 不触发
+    row4 = {**row, "pa": {"name": "看涨吞没", "dir": "long",
+                          "bar_ts": "t2"}}
+    assert main._filter_repeats([row4], st, 2400, 0) == []
+
+
+def test_pa_cooldown():
+    row = {"sym": "A", "grade": "A", "score": 90, "bias": "short", "pa": {},
+           "main": {"tf": "15M", "bottom": 100.0, "top": 101.0,
+                    "state": "inside", "atr": 1.0},
+           "item": {"warns": [{"level": "L2", "type": "触碰",
+                               "price": 100.5}]}}
+    st = {}
+    pa1 = {**row, "pa": {"name": "看跌pin", "dir": "short", "bar_ts": "t1"}}
+    assert len(main._filter_repeats([pa1], st, 1000, 0, 900)) == 1
+    # 下一根 PA, 但未到 15 分钟冷却 → 不推
+    pa2 = {**row, "pa": {"name": "看跌pin", "dir": "short", "bar_ts": "t2"}}
+    assert main._filter_repeats([pa2], st, 1300, 0, 900) == []
+    # 冷却结束后再推
+    assert len(main._filter_repeats([pa2], st, 2000, 0, 900)) == 1

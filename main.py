@@ -1311,15 +1311,62 @@ def _push_signature(r):
             round(float(top.get("price") or 0) / a, 1))
 
 
-def _filter_repeats(rows, state, now_ts, cooldown=1800):
-    """内容未变且在冷却期内 → 不重复推送"""
+def _pa_for(r):
+    """与方向一致、且价格已在区域附近的 5M PA"""
+    pa = r.get("pa") or {}
+    if not pa or pa.get("dir") != r.get("bias"):
+        return {}
+    if (r.get("main") or {}).get("state") not in ("inside", "approaching"):
+        return {}
+    return pa
+
+
+def _push_reason(r, prev):
+    """推送理由: 首推 / 变化点 / 定期更新"""
+    if not prev:
+        return "首推"
+    ps, sig = prev.get("sig"), r.get("_sig")
+    if not ps or not sig:
+        return "首推"
+    if sig[0] != ps[0]:
+        return f"等级 {ps[0]}→{sig[0]}"
+    if sig[4] != ps[4]:
+        a = _SETUP_STATE_CN.get(ps[4], ps[4] or "—")
+        b = _SETUP_STATE_CN.get(sig[4], sig[4] or "—")
+        return f"状态 {a}→{b}"
+    if sig[1] != ps[1] or (sig[2], sig[3]) != (ps[2], ps[3]):
+        return "区域更新"
+    if sig[5:] != ps[5:]:
+        return "新事件"
+    return "定期更新"
+
+
+def _filter_repeats(rows, state, now_ts, cooldown=0, pa_cooldown=900):
+    """内容未变 → 不推; 新 PA 或内容变化 → 推并给出理由
+
+    cooldown: >0 时允许隔多久重推一次同样内容 (0=不重推)
+    """
     out = []
     for r in rows:
         sig = _push_signature(r)
+        r["_sig"] = sig
+        pa = _pa_for(r)
+        pa_ts = pa.get("bar_ts")
         prev = state.get(r["sym"])
-        if prev and prev[0] == sig and now_ts - prev[1] < cooldown:
-            continue
-        state[r["sym"]] = (sig, now_ts)
+        same = bool(prev and prev.get("sig") == sig)
+        pa_new = (bool(pa_ts) and (not prev or prev.get("pa_ts") != pa_ts)
+                  and pa.get("dir") == r.get("bias")
+                  and now_ts - (prev or {}).get("pa_push_ts", 0) >= pa_cooldown)
+        if same and not pa_new:
+            if cooldown <= 0 or now_ts - prev.get("ts", 0) < cooldown:
+                continue
+        r["reason"] = (f"PA {pa.get('name', '')}" if pa_new
+                       else _push_reason(r, prev))
+        state[r["sym"]] = {
+            "sig": sig, "ts": now_ts,
+            "pa_ts": pa_ts or (prev or {}).get("pa_ts", 0),
+            "pa_push_ts": (now_ts if pa_new
+                           else (prev or {}).get("pa_push_ts", 0))}
         out.append(r)
     return out
 
@@ -1366,7 +1413,8 @@ def _select_pushes(warnings, max_per_side=5, require_universe=False):
             continue
         rows.append({"sym": sym, "item": item, "grade": grade,
                      "score": float(sc.get("score") or 0),
-                     "bias": bias, "main": main_z})
+                     "bias": bias, "main": main_z,
+                     "pa": item.get("pa") or {}})
     rows.sort(key=lambda r: (gord[r["grade"]], r["score"]), reverse=True)
     per_side = {"long": 0, "short": 0}
     out = []
@@ -1915,6 +1963,15 @@ def do_scan(
                     _attach_rr(setup, tfs, atr1)
             except Exception as e:
                 logger.debug(f"setup {sym}: {e}")
+            # 5M PA: 只用于推送时机
+            pa = None
+            try:
+                from pa import detect as pa_detect
+                df5 = cache.get_df(sym, "5m")
+                if df5 is not None and len(df5) >= 20:
+                    pa = pa_detect(df5, _atr_series(df5))
+            except Exception as e:
+                logger.debug(f"pa {sym}: {e}")
             # 日线只作为 4H 叠加背景, 不单独产生基础预警
             warn_tfs = {tf: info for tf, info in tfs.items()
                         if tf in base_alert_tfs}
@@ -2023,6 +2080,7 @@ def do_scan(
                     "main": (setup or {}).get("main"),
                     "rs": _rs_with_dir(rs_map.get(sym), bg),
                     "universe": univ_side,
+                    "pa": pa,
                     "price": float((tfs.get("1h") or {}).get("price") or 0),
                 }
             except Exception:
@@ -2075,6 +2133,7 @@ def do_scan(
                         "setup": setup,
                         "rs": _rs_with_dir(rs_map.get(sym), bg),
                         "universe": univ_side,
+                        "pa": pa,
                         "diag": diag}
                 item["score"] = _opportunity_score(item)
                 warnings[sym] = item
@@ -3020,8 +3079,10 @@ async def async_main():
                 dedup_min = float((config.get("alerts") or {}).get(
                     "push_dedup_minutes", 30))
                 now_ts = time.time()
+                pa_dedup_min = float((config.get("alerts") or {}).get(
+                    "pa_cooldown_minutes", 15))
                 picked = _filter_repeats(picked, _PUSH_STATE, now_ts,
-                                         dedup_min * 60)
+                                         dedup_min * 60, pa_dedup_min * 60)
                 for sym in list(_PUSH_STATE):
                     if sym not in warnings:
                         _PUSH_STATE.pop(sym, None)
@@ -3046,6 +3107,7 @@ async def async_main():
                             f"{_px(float(m['bottom']))}-{_px(float(m['top']))} "
                             f"{_SETUP_STATE_CN.get(m.get('state'), '')} "
                             f"RR{(m.get('rr') or 0):.1f}{rs_s}"
+                            f" · {r.get('reason', '')}"
                             f"{_position_ref(cache, config, r['sym'])}")
 
                 for r in picked:
