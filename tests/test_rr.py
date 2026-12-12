@@ -33,3 +33,43 @@ def test_rr_fallback_target():
     # 无目标 → 1.5*atr(zone)=0.75 → 100.25
     assert abs(m["target"] - 100.25) < 1e-9
     assert abs(m["stop"] - 98.9) < 1e-9
+
+
+def _pool(prices):
+    return {"levels": [SimpleNamespace(price=p) for p in prices],
+            "zones": []}
+
+
+def test_target_matches_zone_timeframe():
+    zone = {"tf": "1H", "side": "resistance", "price": 100.5,
+            "top": 101.0, "bottom": 100.0, "atr": 2.0}
+    setup = {"main": dict(zone), "alternate": None}
+    pools = {"1H": _pool([98.5]), "4H": _pool([95.0]),
+             "日线": _pool([90.0])}
+    main._attach_rr(setup, {}, atr=2.0, atr_buf=0.5, pools=pools)
+    m = setup["main"]
+    assert m["target"] == 98.5 and m["target_tf"] == "1H"
+    assert m["ext_target"] == 95.0 and m["ext_tf"] == "4H"
+
+
+def test_15m_zone_uses_15m_target():
+    zone = {"tf": "15M", "side": "resistance", "price": 100.5,
+            "top": 101.0, "bottom": 100.0, "atr": 0.4}
+    setup = {"main": dict(zone), "alternate": None}
+    pools = {"15M": _pool([99.2]), "1H": _pool([98.5]),
+             "4H": _pool([95.0])}
+    main._attach_rr(setup, {}, atr=0.4, atr_buf=0.2, pools=pools)
+    m = setup["main"]
+    assert m["target"] == 99.2 and m["target_tf"] == "15M"
+    assert m["ext_target"] == 98.5 and m["ext_tf"] == "1H"
+
+
+def test_fallback_to_larger_timeframe():
+    zone = {"tf": "1H", "side": "support", "price": 99.5,
+            "top": 100.0, "bottom": 99.0, "atr": 1.0}
+    setup = {"main": dict(zone), "alternate": None}
+    pools = {"1H": _pool([]), "4H": _pool([102.0])}
+    main._attach_rr(setup, {}, atr=1.0, atr_buf=0.5, pools=pools)
+    m = setup["main"]
+    assert m["target"] == 102.0 and m["target_tf"] == "4H"
+    assert m["ext_target"] is None

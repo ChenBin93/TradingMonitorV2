@@ -1167,9 +1167,14 @@ def _send_warning_chart(cache: KlineCache, sym: str,
             if mz:
                 lv_s = ""
                 if mz.get("stop") is not None and mz.get("target") is not None:
+                    ttf = mz.get("target_tf") or ""
                     lv_s = (f" · 入{_px(float(mz['price']))}"
                             f" 止{_px(float(mz['stop']))}"
-                            f" 标{_px(float(mz['target']))}")
+                            f" 标{_px(float(mz['target']))}"
+                            f"{f'({ttf})' if ttf else ''}")
+                    if mz.get("ext_target") is not None:
+                        lv_s += (f" 延{_px(float(mz['ext_target']))}"
+                                 f"({mz.get('ext_tf', '')})")
                 header += (f"主 {mz.get('tf', '')} {mz.get('label', '')} "
                            f"{_px(float(mz['bottom']))}-"
                            f"{_px(float(mz['top']))} "
@@ -1188,7 +1193,11 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                         "4H" if "4H" in tfz else None)
                 trade = [(float(mz["price"]), "入", "#e6e6e6"),
                          (float(mz["stop"]), "止", "#ff4d4f"),
-                         (float(mz["target"]), "标", "#52c41a")]
+                         (float(mz["target"]),
+                          f"标{mz.get('target_tf', '')}", "#52c41a")]
+                if mz.get("ext_target") is not None:
+                    trade.append((float(mz["ext_target"]),
+                                  f"延{mz.get('ext_tf', '')}", "#95de64"))
                 for p in panels:
                     if p.get("tf") == want:
                         p["trade"] = trade
@@ -1476,16 +1485,49 @@ def _select_pushes(warnings, max_per_side=5, require_universe=False):
 
 
 STOP_ATR_MULT = 0.5   # 止损缓冲: 区域远端 + N × 15M ATR
+_TF_ORDER = ["15M", "1H", "4H", "日线"]
 
 
-def _attach_rr(setup, tfs, atr, atr_buf=None):
+def _zone_targets(pool, short, bottom, top, a):
+    """同一周期池里的反向目标价 (关键位 + 活跃 SMC 前沿)"""
+    out = []
+    for lv in (pool or {}).get("levels") or []:
+        try:
+            p = float(lv.price)
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if (short and p < bottom - 0.1 * a) or (
+                (not short) and p > top + 0.1 * a):
+            out.append(p)
+    for z in (pool or {}).get("zones") or []:
+        if z.get("status") not in ("fresh", "touched"):
+            continue
+        try:
+            p = float(z["top"]) if short else float(z["bottom"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (short and p < bottom - 0.1 * a) or (
+                (not short) and p > top + 0.1 * a):
+            out.append(p)
+    return out
+
+
+def _attach_rr(setup, tfs, atr, atr_buf=None, pools=None):
     """给 setup 主/备选补 stop/target/rr
 
-    目标 = 下一个反向 HTF 位/区域;
-    止损 = 区域远端 + STOP_ATR_MULT × atr_buf (统一用 15M ATR)。
+    目标按周期匹配: 优先同周期关键位/SMC, 没有才向更大周期找;
+    更大周期的更远目标记为 ext_target (只展示, 不参与 RR)。
+    止损 = 区域远端 + STOP_ATR_MULT × 15M ATR。
     """
     if not setup:
         return
+    if pools is None:
+        pools = {}
+        for tf, key in (("1H", "1h"), ("4H", "4h"), ("日线", "日线")):
+            info = tfs.get(key) or {}
+            pools[tf] = {
+                "levels": info.get("levels") or [],
+                "zones": (info.get("smc") or {}).get("zones") or []}
     for key in ("main", "alternate"):
         z = setup.get(key)
         if not z:
@@ -1500,30 +1542,47 @@ def _attach_rr(setup, tfs, atr, atr_buf=None):
             continue
         stop = (top + STOP_ATR_MULT * buf if short
                 else bottom - STOP_ATR_MULT * buf)
-        targets = []
-        for tf in ("4h", "日线", "1h"):
-            info = tfs.get(tf) or {}
-            for lv in info.get("levels") or []:
-                p = float(lv.price)
-                if short and p < bottom - 0.1 * a:
-                    targets.append(p)
-                elif not short and p > top + 0.1 * a:
-                    targets.append(p)
-            for zz in (info.get("smc") or {}).get("zones") or []:
-                if zz.get("status") not in ("fresh", "touched"):
-                    continue
-                p = float(zz["top"]) if short else float(zz["bottom"])
-                if short and p < bottom - 0.1 * a:
-                    targets.append(p)
-                elif not short and p > top + 0.1 * a:
-                    targets.append(p)
-        if targets:
-            target = max(targets) if short else min(targets)
+
+        tfz = str(z.get("tf") or "")
+        primary_tf = next((t for t in ("1H", "15M", "4H", "日线")
+                           if t in tfz), "1H")
+        cands = _zone_targets(pools.get(primary_tf), short,
+                              bottom, top, a)
+        target_tf = primary_tf
+        if not cands:
+            idx = (_TF_ORDER.index(primary_tf)
+                   if primary_tf in _TF_ORDER else 1)
+            for t in _TF_ORDER[idx + 1:]:
+                cands = _zone_targets(pools.get(t), short, bottom, top, a)
+                if cands:
+                    target_tf = t
+                    break
+        if cands:
+            target = max(cands) if short else min(cands)
         else:
             target = entry - 1.5 * a if short else entry + 1.5 * a
+            target_tf = ""
         z["stop"] = round(stop, 6)
         z["target"] = round(target, 6)
+        z["target_tf"] = target_tf
         z["rr"] = rr_ratio(entry, stop, target)
+
+        # 延伸目标: 更大周期、且比主目标更远 (只展示)
+        ext, ext_tf = None, ""
+        idx = (_TF_ORDER.index(target_tf)
+               if target_tf in _TF_ORDER else -1)
+        if idx >= 0:
+            for t in _TF_ORDER[idx + 1:]:
+                c2 = _zone_targets(pools.get(t), short, bottom, top, a)
+                if not c2:
+                    continue
+                v = max(c2) if short else min(c2)
+                if ((short and v < target - 1e-12)
+                        or ((not short) and v > target + 1e-12)):
+                    ext, ext_tf = v, t
+                    break
+        z["ext_target"] = round(ext, 6) if ext is not None else None
+        z["ext_tf"] = ext_tf
 
 
 def _rel_from_levels(levels, price, atr):
@@ -1990,6 +2049,7 @@ def do_scan(
                     tl1 = time_levels(daily, price1, atr1) if daily is not None else []
                     tl15 = []
                     a15 = 0.0
+                    lv15, ob15 = [], []
                     df15 = cache.get_df(sym, "15m")
                     if df15 is not None and len(df15) >= 60:
                         d15 = df15.copy()
@@ -2020,7 +2080,19 @@ def do_scan(
                             tl15 = time_levels(daily, p15, atr15)
                     setup = select_setup(zones, tl1 + tl15,
                                          bg["bias"], price1, max_dist=4.0)
-                    _attach_rr(setup, tfs, atr1, a15 or atr1)
+                    pools = {
+                        "15M": {"levels": lv15, "zones": ob15},
+                        "1H": {"levels": lv1,
+                               "zones": ((tfs.get("1h") or {}).get("smc")
+                                         or {}).get("zones") or []},
+                        "4H": {"levels": (tfs.get("4h") or {}).get("levels") or [],
+                               "zones": ((tfs.get("4h") or {}).get("smc")
+                                         or {}).get("zones") or []},
+                        "日线": {"levels": (tfs.get("日线") or {}).get("levels") or [],
+                                 "zones": ((tfs.get("日线") or {}).get("smc")
+                                           or {}).get("zones") or []},
+                    }
+                    _attach_rr(setup, tfs, atr1, a15 or atr1, pools)
             except Exception as e:
                 logger.debug(f"setup {sym}: {e}")
             # 5M PA: 只用于推送时机
@@ -3157,9 +3229,14 @@ async def async_main():
                             if rs.get("mom_pct") is not None else "")
                     lv_s = ""
                     if m.get("stop") is not None and m.get("target") is not None:
+                        ttf = m.get("target_tf") or ""
                         lv_s = (f" · 入{_px(float(m['price']))}"
                                 f" 止{_px(float(m['stop']))}"
-                                f" 标{_px(float(m['target']))}")
+                                f" 标{_px(float(m['target']))}"
+                                f"{f'({ttf})' if ttf else ''}")
+                        if m.get("ext_target") is not None:
+                            lv_s += (f" 延{_px(float(m['ext_target']))}"
+                                     f"({m.get('ext_tf', '')})")
                     rest = (f"{r['item']['_short']} {side_cn} "
                             f"{r['grade']}{r['score']:.0f} · "
                             f"{m.get('tf', '')} "
