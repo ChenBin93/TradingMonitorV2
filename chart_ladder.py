@@ -47,7 +47,7 @@ def _px(p):
             return f"{p / 1000:.1f}k"
         return f"{p / 1000:.2f}k"
     if ap >= 100:
-        return f"{p:.0f}"
+        return f"{p:.1f}"
     if ap >= 1:
         return f"{p:.2f}"
     return f"{p:.4g}"
