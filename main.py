@@ -1426,11 +1426,14 @@ def _select_pushes(warnings, max_per_side=5, require_universe=False):
     return out
 
 
+STOP_ATR_MULT = 0.5   # 止损缓冲: 区域远端 + N × 15M ATR
+
+
 def _attach_rr(setup, tfs, atr, atr_buf=None):
     """给 setup 主/备选补 stop/target/rr
 
     目标 = 下一个反向 HTF 位/区域;
-    止损 = 区域远端 + 0.3 × atr_buf (统一用 15M ATR, 贴近区域边缘)。
+    止损 = 区域远端 + STOP_ATR_MULT × atr_buf (统一用 15M ATR)。
     """
     if not setup:
         return
@@ -1446,7 +1449,8 @@ def _attach_rr(setup, tfs, atr, atr_buf=None):
             bottom, top = float(z["bottom"]), float(z["top"])
         except (KeyError, TypeError, ValueError):
             continue
-        stop = top + 0.3 * buf if short else bottom - 0.3 * buf
+        stop = (top + STOP_ATR_MULT * buf if short
+                else bottom - STOP_ATR_MULT * buf)
         targets = []
         for tf in ("4h", "日线", "1h"):
             info = tfs.get(tf) or {}
