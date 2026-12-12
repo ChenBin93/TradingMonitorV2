@@ -286,6 +286,7 @@ EQUITY_SYMBOLS = {
     # 代币化股票 / ETF (OKX 上以 USDT 永续形式出现)
     "ANTHROPIC", "SPCX", "KORU", "SKHYNIX", "SNDK", "SOXL", "SOXS",
     "TQQQ", "SQQQ", "IWM", "DIA", "ARKK", "OPENAI", "SPACEX",
+    "MSTU", "MSTX", "BMNR", "CONL", "BITX", "ETHU", "ETHD", "SOLT", "SOLX",
 }
 DEFAULT_BENCH = {"crypto": "BTC/USDT:USDT",
                  "equity": "SPY/USDT:USDT",

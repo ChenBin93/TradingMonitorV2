@@ -118,20 +118,41 @@ class OKXClient:
 
     # --- REST ---
     def get_top_symbols(self, n: int, quote: str = "USDT") -> list[str]:
-        markets = self._exchange.load_markets()
-        swaps = [
-            s for s, m in markets.items()
-            if m.get("swap") and m.get("quote") == quote and m.get("active")
-        ]
-        tickers = self._exchange.fetch_tickers(swaps)
-        # OKX ccxt 不提供 quoteVolume — 用 baseVolume × 现价估算
-        def _est_vol(s):
-            t = tickers.get(s, {})
-            bv = t.get("baseVolume", 0) or 0
-            p = t.get("last", 0) or 0
-            return bv * p
-        ranked = sorted(swaps, key=_est_vol, reverse=True)
-        return ranked[:n]
+        """按 24h 成交额取前 N 个 USDT 永续 — 全走公开接口 (不依赖 API key)"""
+        import requests
+        base = "https://www.okx.com/api/v5"
+        inst = requests.get(f"{base}/public/instruments",
+                            params={"instType": "SWAP"}, timeout=15).json()
+        if inst.get("code") != "0":
+            raise RuntimeError(f"instruments: {inst.get('msg')}")
+        tick = requests.get(f"{base}/market/tickers",
+                            params={"instType": "SWAP"}, timeout=15).json()
+        # volCcy24h 是基础币数量 → × last 换成 USDT 成交额
+        vol = {t["instId"]: float(t.get("volCcy24h") or 0)
+               * float(t.get("last") or 0)
+               for t in tick.get("data", [])}
+        rows = []
+        for m in inst.get("data", []):
+            iid = m.get("instId", "")
+            if (m.get("settleCcy") != quote or not iid.endswith(f"-{quote}-SWAP")
+                    or m.get("state") != "live"):
+                continue
+            sym = iid.replace(f"-{quote}-SWAP", f"/{quote}:{quote}")
+            rows.append((vol.get(iid, 0.0), sym))
+        rows.sort(reverse=True)
+        return [s for _, s in rows[:n]]
+
+    def get_spot_bases(self, quote: str = "USDT") -> set:
+        """有 USDT 现货的币种 (公开接口)"""
+        import requests
+        r = requests.get("https://www.okx.com/api/v5/public/instruments",
+                         params={"instType": "SPOT"}, timeout=15).json()
+        out = set()
+        for m in r.get("data", []):
+            iid = m.get("instId", "")
+            if m.get("state") == "live" and iid.endswith(f"-{quote}"):
+                out.add(iid.split("-")[0])
+        return out
 
     def get_24h_volume(self, symbols: list[str]) -> dict[str, float]:
         """返回币种的 24h 估计成交量 (USDT), baseVolume × 现价"""

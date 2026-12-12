@@ -2791,6 +2791,7 @@ async def async_main():
 
     symbols = get_symbols(okx, config)
     pool_date = None
+    pool_retry_ts = 0.0
     uni_cfg = config.get("universe") or {}
     if uni_cfg.get("enabled", True):
         try:
@@ -2810,6 +2811,7 @@ async def async_main():
                             f"{len(pool.get('short') or [])} short, "
                             f"{pool.get('scanned', 0)} scanned")
         except Exception as e:
+            pool_retry_ts = time.time() + 1800
             logger.warning(f"Universe screen failed, fallback watchlist: {e}")
     active_symbols = _active_symbols(symbols)
     timeframes = config["timeframes"]
@@ -2912,7 +2914,7 @@ async def async_main():
             # 每日 UTC 00:00 后重新选池
             if uni_cfg.get("enabled", True):
                 today_s = datetime.utcnow().strftime("%Y-%m-%d")
-                if today_s != pool_date:
+                if today_s != pool_date and time.time() >= pool_retry_ts:
                     try:
                         import screener as _scr
                         new_pool = await asyncio.get_event_loop().run_in_executor(
@@ -2928,6 +2930,7 @@ async def async_main():
                             logger.info(f"Universe switched: {len(symbols)} symbols")
                         pool_date = new_pool.get("date")
                     except Exception as e:
+                        pool_retry_ts = time.time() + 1800
                         logger.warning(f"Daily screen failed: {e}")
             active_symbols = _active_symbols(symbols)
             if len(active_symbols) < len(symbols):

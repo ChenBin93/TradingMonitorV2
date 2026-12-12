@@ -65,23 +65,20 @@ def fetch_closes(okx, symbols, limit=300, workers=6):
     return out
 
 
-REF_SYMBOLS = {"btc": "BTC/USDT:USDT"}
+REF_SYMBOLS = {"btc": "BTC/USDT:USDT", "spy": "SPY/USDT:USDT"}
 
 
 def spot_bases(okx):
     """OKX 有 USDT 现货的币种 — 代币化股票/商品只有永续, 没有现货"""
     try:
-        markets = okx._exchange.load_markets()
+        return okx.get_spot_bases()
     except Exception:
         return set()
-    return {s.split("/")[0] for s, m in markets.items()
-            if m.get("spot") and m.get("quote") == "USDT"
-            and m.get("active", True)}
 
 
-def corr_to_btc(closes, sym):
+def corr_to(closes, sym, ref_tag):
     r = closes.get(sym)
-    b = closes.get(REF_SYMBOLS["btc"])
+    b = closes.get(REF_SYMBOLS[ref_tag])
     if r is None or b is None:
         return None
     j = pd.concat([r.pct_change(), b.pct_change()], axis=1).dropna()
@@ -100,8 +97,12 @@ def classify_crypto(closes, sym, spots):
         return "other"
     if base in spots:
         return "crypto"
-    c = corr_to_btc(closes, sym)
-    if c is not None and c >= 0.6:
+    cb = corr_to(closes, sym, "btc")
+    cs = corr_to(closes, sym, "spy")
+    # 与 SPY 更同步 → 股票/ETF (即使 BTC 相关性也不低)
+    if cs is not None and cs > (cb or 0.0) + 0.05:
+        return "other"
+    if cb is not None and cb >= 0.6:
         return "crypto"
     return "other"
 
@@ -114,6 +115,9 @@ def screen(okx, config):
     syms = all_candidates(okx, n)
     extra = set(cfg.get("exclude") or [])
     syms = [s for s in syms if s not in extra]
+    for ref in REF_SYMBOLS.values():
+        if ref not in syms and ref != bench:
+            syms.append(ref)
     closes = fetch_closes(okx, syms, int(cfg.get("bars", 300)),
                           int(cfg.get("workers", 6)))
     if not closes:
