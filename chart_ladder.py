@@ -480,7 +480,8 @@ def make_ladder_chart(df, symbol, tf, atr, out_path, n_bars=48,
 
 # ── 多周期单图 (3行) ─────────────────────────────────────────
 def make_ladder_panel(panels, symbol, out_path, header="", footer="",
-                      n_bars=48, vol_mult=2.0, ref_price=None):
+                      n_bars=48, vol_mult=2.0, ref_price=None,
+                      badge="", badge_color="#ff4d4f"):
     """panels: [{tf, df, atr, levels, zones, context_levels,
                  context_zones, events}, ...]"""
     _setup_font()
@@ -507,6 +508,9 @@ def make_ladder_panel(panels, symbol, out_path, header="", footer="",
     if header:
         fig.text(0.01, 0.985, header, color=C_TEXT, fontsize=10,
                  ha="left", va="top")
+    if badge:
+        fig.text(0.99, 0.985, badge, color=badge_color, fontsize=11,
+                 fontweight="bold", ha="right", va="top")
     if footer:
         fig.text(0.01, 0.02, footer, color=C_DIM, fontsize=8,
                  ha="left", va="bottom")

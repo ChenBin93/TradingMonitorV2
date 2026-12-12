@@ -48,6 +48,23 @@ _DEC_CN = {"1H_continuation": "顺1H",
            "HTF_zone_broken": "区域失效·回1H"}
 _ZONE_STATE_CN = {"inside": "内", "approaching": "接近",
                   "broken": "破", "outside": "外"}
+def _action(main_z):
+    """当前该做什么: 重点观察 / 接近准备 / 等待"""
+    st = (main_z or {}).get("state")
+    if st == "inside":
+        return "重点观察"
+    if st == "approaching":
+        return "接近·准备"
+    if st == "armed":
+        return "等待"
+    return "无机会"
+
+
+_ACTION_STYLE = {"重点观察": ("#ff4d4f", "🔴"),
+                 "接近·准备": ("#faad14", "🟠"),
+                 "等待": ("#8c8c8c", "⚪"),
+                 "无机会": ("#8c8c8c", "·")}
+
 _DEC_SHORT = {"1H_continuation": "顺1H", "HTF_watch": "等1H反转",
               "HTF_aligned": "顺高周期", "HTF_reversal_confirmed": "反转确认",
               "HTF_zone_broken": "区域失效"}
@@ -1156,6 +1173,8 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                            f" · {grade}{score_v:.0f}")
             else:
                 header += "无 setup"
+            act = _action(mz)
+            act_color = _ACTION_STYLE.get(act, ("#8c8c8c",))[0]
             all_ev = []
             for p in panels:
                 all_ev += p.get("events") or []
@@ -1169,7 +1188,8 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                 f"{sym.replace('/', '_').replace(':', '_')}_ladder.png")
             path = make_ladder_panel(panels, sym, out_path,
                                      header=header, footer=footer,
-                                     ref_price=hdr_price)
+                                     ref_price=hdr_price,
+                                     badge=act, badge_color=act_color)
         else:
             path = make_chart(d, sym, tf, levels=levels,
                               alerts=alerts, bb=bb, ma60=ma60, info=info,
@@ -3111,14 +3131,14 @@ async def async_main():
                         _PUSH_STATE.pop(sym, None)
                 count = len(picked)
 
-                def _row_line(r):
+                def _row_parts(r):
                     m = r["main"]
+                    act = _action(m)
                     side_cn = "空" if r["bias"] == "short" else "多"
-                    icon = {"A": "🔥", "B": "⚡"}.get(r["grade"], "")
                     rs = r["item"].get("rs") or {}
                     rs_s = (f" · RS{rs['mom_pct']:.0f}"
                             if rs.get("mom_pct") is not None else "")
-                    return (f"{icon} {r['item']['_short']} {side_cn} "
+                    rest = (f"{r['item']['_short']} {side_cn} "
                             f"{r['grade']}{r['score']:.0f} · "
                             f"{m.get('tf', '')} "
                             f"{_px(float(m['bottom']))}-{_px(float(m['top']))} "
@@ -3126,6 +3146,11 @@ async def async_main():
                             f" · RR{(m.get('rr') or 0):.1f}{rs_s}"
                             f" · {r.get('reason', '')}"
                             f"{_position_ref(cache, config, r['sym'])}")
+                    return [{"text": f"{act}  ", "bold": True},
+                            {"text": rest}]
+
+                def _row_line(r):
+                    return "".join(p["text"] for p in _row_parts(r))
 
                 for r in picked:
                     lines_out.append(_row_line(r))
@@ -3162,7 +3187,7 @@ async def async_main():
                         if not res:
                             continue
                         chart_syms.append(full)
-                        blocks.append({"text": _row_line(r)})
+                        blocks.append({"parts": _row_parts(r)})
                         blocks.append({"image": res[1]})
                     if l3_lines and picked:
                         blocks.append({"text": "结构穿透\n" + "\n".join(

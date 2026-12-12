@@ -163,12 +163,25 @@ class Feishu:
                     content_lines.append(("img", key))
                 else:
                     content_lines.append(("text", f"[图上传失败: {b.get('image')}]"))
+            elif b.get("parts"):
+                content_lines.append(("parts", b["parts"]))
             else:
                 content_lines.append(("text", b.get("text", "")))
         # 2) 构造 post 富文本 content (文本段 + 图片段交替)
         content = []
         for kind, val in content_lines:
-            if kind == "text" and val.strip():
+            if kind == "parts":
+                line = []
+                for seg in val:
+                    if not seg.get("text"):
+                        continue
+                    el = {"tag": "text", "text": seg["text"]}
+                    if seg.get("bold"):
+                        el["style"] = ["bold"]
+                    line.append(el)
+                if line:
+                    content.append(line)
+            elif kind == "text" and val.strip():
                 content.append([{"tag": "text", "text": val}])
             elif kind == "img":
                 content.append([{"tag": "img", "image_key": val}])
