@@ -3146,7 +3146,8 @@ async def async_main():
                             f" · RR{(m.get('rr') or 0):.1f}{rs_s}"
                             f" · {r.get('reason', '')}"
                             f"{_position_ref(cache, config, r['sym'])}")
-                    return [{"text": f"{act}  ", "bold": True},
+                    emoji = _ACTION_STYLE.get(act, ("", "" ))[1]
+                    return [{"text": f"{emoji} {act}  ", "bold": True},
                             {"text": rest}]
 
                 def _row_line(r):
