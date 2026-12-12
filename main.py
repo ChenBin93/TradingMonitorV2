@@ -48,6 +48,9 @@ _DEC_CN = {"1H_continuation": "顺1H",
            "HTF_zone_broken": "区域失效·回1H"}
 _ZONE_STATE_CN = {"inside": "内", "approaching": "接近",
                   "broken": "破", "outside": "外"}
+_DEC_SHORT = {"1H_continuation": "顺1H", "HTF_watch": "等1H反转",
+              "HTF_aligned": "顺高周期", "HTF_reversal_confirmed": "反转确认",
+              "HTF_zone_broken": "区域失效"}
 _SETUP_STATE_CN = {"armed": "等待", "approaching": "接近",
                    "inside": "区内", "triggered": "触发"}
 _ZONE_SIDE_CN = {"support": "支撑", "resistance": "阻力"}
@@ -1128,22 +1131,31 @@ def _send_warning_chart(cache: KlineCache, sym: str,
             if alt_z:
                 setup_s += f"  |  {_zone_s('备', alt_z)}"
             rs = (item or {}).get("rs") or {}
-            rs_s = ""
-            if rs.get("mom_pct") is not None:
-                rs_s = (f"  |  RS {rs['mom_pct']:.0f}"
-                        f"/{rs.get('asym_pct', 0):.0f} {rs.get('div', '')}")
-                if rs.get("dir_score") is not None:
-                    side_cn = ("多" if rs.get("dir_bias") == "long"
-                               else "空")
-                    rs_s += (f" · {side_cn}质{rs['dir_score']:.0f}"
-                             f"({rs.get('dir_verdict', '')})")
-            header = (f"{short} {_px(hdr_price)}  |  "
-                      f"方向 {bias_cn}({bg.get('bias_source', '—')})  |  "
-                      f"1H{_TREND_CN.get(b1, b1)} / "
-                      f"4H{_TREND_CN.get(b4, b4)} / "
-                      f"1D{_TREND_CN.get(bd, bd)}{rs_s}\n"
-                      f"区域 {zdesc}  |  决策 {dec_cn}\n"
-                      f"{setup_s}")
+            rs_s = (f" · RS{rs['mom_pct']:.0f}"
+                    if rs.get("mom_pct") is not None else "")
+            st = (item or {}).get("setup") or {}
+            mz = st.get("main")
+            sc = (item or {}).get("score") or {}
+            grade = sc.get("grade", "")
+            score_v = sc.get("score") or 0
+            side_cn = {"long": "多", "short": "空"}.get(
+                bg.get("bias"), "—")
+            dec_s = _DEC_SHORT.get(bg.get("decision"), bg.get("decision", "—"))
+            trend_s = (f"1D{_TREND_CN.get(bd, bd)} "
+                       f"4H{_TREND_CN.get(b4, b4)} "
+                       f"1H{_TREND_CN.get(b1, b1)}")
+            header = (f"{short} {_px(hdr_price)} · {side_cn}"
+                      f"({bg.get('bias_source', '—')}) · {trend_s} · {dec_s}"
+                      f"{rs_s}\n")
+            if mz:
+                header += (f"主 {mz.get('tf', '')} {mz.get('label', '')} "
+                           f"{_px(float(mz['bottom']))}-"
+                           f"{_px(float(mz['top']))} "
+                           f"{_SETUP_STATE_CN.get(mz.get('state'), '')}"
+                           f" · RR{(mz.get('rr') or 0):.1f}"
+                           f" · {grade}{score_v:.0f}")
+            else:
+                header += "无 setup"
             all_ev = []
             for p in panels:
                 all_ev += p.get("events") or []
@@ -1385,8 +1397,8 @@ def _position_ref(cache, config, one_sym):
         rp = (config or {}).get("account", {}).get("risk_pct", 1)
         lv = (config or {}).get("account", {}).get("leverage", 10)
         pos_pct = p1 * rp / (atr1 * lv)
-        return (f" 仓位{pos_pct:.0f}%({lv}x1ATR)"
-                if pos_pct <= 100 else f" ⚠波大{pos_pct:.0f}%")
+        return (f" · 仓{pos_pct:.0f}%"
+                if pos_pct <= 100 else f" · 仓⚠{pos_pct:.0f}%")
     except Exception:
         return ""
 
@@ -3102,32 +3114,21 @@ async def async_main():
                 def _row_line(r):
                     m = r["main"]
                     side_cn = "空" if r["bias"] == "short" else "多"
-                    src = (r["item"].get("background") or {}).get(
-                        "bias_source", "")
                     icon = {"A": "🔥", "B": "⚡"}.get(r["grade"], "")
                     rs = r["item"].get("rs") or {}
-                    rs_s = (f" RS{rs['mom_pct']:.0f}/{rs.get('asym_pct', 0):.0f}"
-                            f" {rs.get('div', '')}"
+                    rs_s = (f" · RS{rs['mom_pct']:.0f}"
                             if rs.get("mom_pct") is not None else "")
-                    if rs.get("dir_score") is not None:
-                        rs_s += (f"·{rs['dir_score']:.0f}"
-                                 f"({rs.get('dir_verdict', '')})")
-                    return (f"{r['grade']} {r['score']:.0f} {icon} "
-                            f"{r['item']['_short']} {side_cn}({src}) "
+                    return (f"{icon} {r['item']['_short']} {side_cn} "
+                            f"{r['grade']}{r['score']:.0f} · "
                             f"{m.get('tf', '')} "
                             f"{_px(float(m['bottom']))}-{_px(float(m['top']))} "
-                            f"{_SETUP_STATE_CN.get(m.get('state'), '')} "
-                            f"RR{(m.get('rr') or 0):.1f}{rs_s}"
+                            f"{_SETUP_STATE_CN.get(m.get('state'), '')}"
+                            f" · RR{(m.get('rr') or 0):.1f}{rs_s}"
                             f" · {r.get('reason', '')}"
                             f"{_position_ref(cache, config, r['sym'])}")
 
                 for r in picked:
                     lines_out.append(_row_line(r))
-                    lines_out.append(f"  {r['item']['_short']} 状态: "
-                                     f"{_stat_line(r['item'])}")
-                    top_w = max(r["item"].get("warns") or [{"level": "L1"}],
-                                key=lambda x: x.get("level", "L1"))
-                    lines_out.append(f"  {r['item']['_short']} {top_w.get('desc', '')}")
                 # 结构穿透 (L3) 文本附注: 不占图, 不进多空名额
                 l3_lines = []
                 picked_syms = {r["sym"] for r in picked}
