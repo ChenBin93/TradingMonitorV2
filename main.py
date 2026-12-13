@@ -48,6 +48,18 @@ _DEC_CN = {"1H_continuation": "顺1H",
            "HTF_zone_broken": "区域失效·回1H"}
 _ZONE_STATE_CN = {"inside": "内", "approaching": "接近",
                   "broken": "破", "outside": "外"}
+def _eta_bars(mz):
+    """粗估到目标所需根数: 2 × 距离(ATR), 见 c72"""
+    try:
+        a = float(mz.get("eta_atr") or mz.get("atr") or 0)
+        d = abs(float(mz["target"]) - float(mz["price"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if a <= 0:
+        return None
+    return max(1, int(round(2.0 * d / a)))
+
+
 def _action(main_z):
     """当前该做什么: 重点观察 / 接近准备 / 等待"""
     st = (main_z or {}).get("state")
@@ -1180,6 +1192,9 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                       f"({bg.get('bias_source', '—')}) · {trend_s} · {dec_s}"
                       f"{rs_s}\n")
             if mz:
+                eta = _eta_bars(mz)
+                eta_s = (f" · 约{eta}根({mz.get('eta_tf') or mz.get('tf', '')})"
+                         if eta else "")
                 lv_s = ""
                 if mz.get("stop") is not None and mz.get("target") is not None:
                     ttf = mz.get("target_tf") or ""
@@ -1195,7 +1210,7 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                            f"{_px(float(mz['top']))} "
                            f"{_SETUP_STATE_CN.get(mz.get('state'), '')}"
                            f"{lv_s}"
-                           f" · RR{(mz.get('rr') or 0):.1f}"
+                           f" · RR{(mz.get('rr') or 0):.1f}{eta_s}"
                            f" · {grade}{score_v:.0f}")
             else:
                 header += "无 setup"
@@ -1527,7 +1542,8 @@ def _zone_targets(pool, short, bottom, top, a):
     return out
 
 
-def _attach_rr(setup, tfs, atr, atr_buf=None, pools=None):
+def _attach_rr(setup, tfs, atr, atr_buf=None, pools=None,
+               atr_by_tf=None):
     """给 setup 主/备选补 stop/target/rr
 
     目标按周期匹配: 优先同周期关键位/SMC, 没有才向更大周期找;
@@ -1580,6 +1596,8 @@ def _attach_rr(setup, tfs, atr, atr_buf=None, pools=None):
         z["stop"] = round(stop, 6)
         z["target"] = round(target, 6)
         z["target_tf"] = target_tf
+        z["eta_tf"] = target_tf
+        z["eta_atr"] = float((atr_by_tf or {}).get(target_tf) or a)
         z["rr"] = rr_ratio(entry, stop, target)
 
         # 延伸目标: 更大周期、且比主目标更远 (只展示)
@@ -2108,7 +2126,11 @@ def do_scan(
                                  "zones": ((tfs.get("日线") or {}).get("smc")
                                            or {}).get("zones") or []},
                     }
-                    _attach_rr(setup, tfs, atr1, a15 or atr1, pools)
+                    atr_by_tf = {"1H": atr1, "15M": a15,
+                                 "4H": float((tfs.get("4h") or {}).get("atr") or 0),
+                                 "日线": float((tfs.get("日线") or {}).get("atr") or 0)}
+                    _attach_rr(setup, tfs, atr1, a15 or atr1, pools,
+                               atr_by_tf)
             except Exception as e:
                 logger.debug(f"setup {sym}: {e}")
             # 5M PA: 只用于推送时机
@@ -3249,6 +3271,9 @@ async def async_main():
                             if rs.get("mom_pct") is not None else "")
                     vt = _vol_tag(r["item"].get("vol"))
                     vt_s = f" · {vt}" if vt else ""
+                    eta = _eta_bars(m)
+                    eta_s = (f" · 约{eta}根({m.get('eta_tf') or m.get('tf', '')})"
+                             if eta else "")
                     lv_s = ""
                     if m.get("stop") is not None and m.get("target") is not None:
                         ttf = m.get("target_tf") or ""
@@ -3265,7 +3290,8 @@ async def async_main():
                             f"{_px(float(m['bottom']))}-{_px(float(m['top']))} "
                             f"{_SETUP_STATE_CN.get(m.get('state'), '')}"
                             f"{lv_s}"
-                            f" · RR{(m.get('rr') or 0):.1f}{rs_s}{vt_s}"
+                            f" · RR{(m.get('rr') or 0):.1f}{eta_s}"
+                            f"{rs_s}{vt_s}"
                             f" · {r.get('reason', '')}"
                             f"{_position_ref(cache, config, r['sym'])}")
                     emoji = _ACTION_STYLE.get(act, ("", "" ))[1]

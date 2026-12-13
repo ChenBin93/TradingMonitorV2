@@ -73,3 +73,10 @@ def test_fallback_to_larger_timeframe():
     m = setup["main"]
     assert m["target"] == 102.0 and m["target_tf"] == "4H"
     assert m["ext_target"] is None
+
+
+def test_eta_bars():
+    mz = {"price": 100.0, "target": 103.0, "atr": 1.0}
+    assert main._eta_bars(mz) == 6          # 2 × 3ATR
+    assert main._eta_bars({"price": 1, "target": 1, "atr": 1}) == 1
+    assert main._eta_bars({}) is None
