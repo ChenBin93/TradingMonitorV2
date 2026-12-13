@@ -1,7 +1,8 @@
 # C72 目标时间 output
-# generated 2026-12-13T09:37:41Z
+# generated 2026-12-13T10:14:22Z
 
-# C72 目标时间 FULL | 22134 笔
+## tf=1h
+# C72 目标时间 FULL tf=1h hold=48 | 22134 笔
   win=0.305 loss=0.691 timeout=0.004
 
 赢单 n=6759  dist_atr 中位=2.00 bars 中位=3.0
@@ -13,3 +14,31 @@
 
   中位速度=0.500 ATR/根 → 预计 bars ≈ dist_atr/0.500
   MAE(中位)=2.0 根 | 实际中位=3.0
+
+## tf=4h
+# C72 目标时间 FULL tf=4h hold=48 | 5190 笔
+  win=0.295 loss=0.699 timeout=0.006
+
+赢单 n=1532  dist_atr 中位=2.00 bars 中位=3.0
+  Spearman(dist_atr, bars)=+0.546
+  按目标距离:
+    1ATR: n=1730 WR=0.420 赢单中位=2.0根 亏单中位=1.0根
+    2ATR: n=1730 WR=0.269 赢单中位=5.0根 亏单中位=2.0根
+    3ATR: n=1730 WR=0.197 赢单中位=8.0根 亏单中位=2.0根
+
+  中位速度=0.500 ATR/根 → 预计 bars ≈ dist_atr/0.500
+  MAE(中位)=1.0 根 | 实际中位=3.0
+
+## tf=5m (dev 6 symbols, hold 200)
+# C72 目标时间 DEV tf=5m hold=200 | 25242 笔
+  win=0.325 loss=0.675 timeout=0.000
+
+赢单 n=8215  dist_atr 中位=2.00 bars 中位=3.0
+  Spearman(dist_atr, bars)=+0.621
+  按目标距离:
+    1ATR: n=8414 WR=0.455 赢单中位=2.0根 亏单中位=1.0根
+    2ATR: n=8414 WR=0.297 赢单中位=5.0根 亏单中位=2.0根
+    3ATR: n=8414 WR=0.224 赢单中位=9.0根 亏单中位=2.0根
+
+  中位速度=0.500 ATR/根 → 预计 bars ≈ dist_atr/0.500
+  MAE(中位)=1.0 根 | 实际中位=3.0

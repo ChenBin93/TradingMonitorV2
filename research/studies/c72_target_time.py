@@ -136,18 +136,24 @@ def spearman(x, y):
 
 def main():
     dev = "--dev" in sys.argv
-    data = load_candles(timeframes=("1h",))
+    tf = "1h"
+    if "--tf" in sys.argv:
+        tf = sys.argv[sys.argv.index("--tf") + 1]
+    if "--hold" in sys.argv:
+        P["max_hold"] = int(sys.argv[sys.argv.index("--hold") + 1])
+    data = load_candles(timeframes=(tf,))
     syms = sorted([s for s in data if s.endswith(":USDT")])
     if dev:
         syms = syms[:P["dev_symbols"]]
     rows = []
     for sym in syms:
-        df = data[sym].get("1h")
+        df = data[sym].get(tf)
         if df is None or len(df) < P["warmup"] + 100:
             continue
         rows.extend(collect(df, sym))
     rs = pd.DataFrame(rows)
-    print(f"# C72 目标时间 {'DEV' if dev else 'FULL'} | {len(rs)} 笔")
+    print(f"# C72 目标时间 {'DEV' if dev else 'FULL'} tf={tf} "
+          f"hold={P['max_hold']} | {len(rs)} 笔")
     print(f"  win={(rs.outcome=='win').mean():.3f} "
           f"loss={(rs.outcome=='loss').mean():.3f} "
           f"timeout={(rs.outcome=='timeout').mean():.3f}")

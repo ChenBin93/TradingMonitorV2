@@ -49,7 +49,7 @@ _DEC_CN = {"1H_continuation": "顺1H",
 _ZONE_STATE_CN = {"inside": "内", "approaching": "接近",
                   "broken": "破", "outside": "外"}
 def _eta_bars(mz):
-    """粗估到目标所需根数: 2 × 距离(ATR), 见 c72"""
+    """粗估到目标所需根数: 0.9×d²+1, d=距离/ATR (c72, 5M/1H/4H 同曲线)"""
     try:
         a = float(mz.get("eta_atr") or mz.get("atr") or 0)
         d = abs(float(mz["target"]) - float(mz["price"]))
@@ -57,7 +57,8 @@ def _eta_bars(mz):
         return None
     if a <= 0:
         return None
-    return max(1, int(round(2.0 * d / a)))
+    k = d / a
+    return max(1, int(round(0.9 * k * k + 1.0)))
 
 
 def _action(main_z):
