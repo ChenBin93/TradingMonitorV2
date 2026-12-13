@@ -1,0 +1,20 @@
+# C73 镜像/入口无关性 output
+# generated 2026-12-13T10:26:24Z
+
+# C73 镜像/入口无关性 FULL | n=172002
+
+[setup] 多 vs 空 (赢单中位耗时)
+  1ATR  多: WR=0.422 bars=2.0 n=7378 | 空: WR=0.436 bars=2.0 n=7378
+  2ATR  多: WR=0.273 bars=4.0 n=7378 | 空: WR=0.284 bars=5.0 n=7378
+  3ATR  多: WR=0.198 bars=8.0 n=7378 | 空: WR=0.203 bars=9.0 n=7378
+
+[grid] 多 vs 空 (赢单中位耗时)
+  1ATR  多: WR=0.400 bars=3.0 n=21289 | 空: WR=0.445 bars=3.0 n=21289
+  2ATR  多: WR=0.253 bars=5.0 n=21289 | 空: WR=0.294 bars=5.0 n=21289
+  3ATR  多: WR=0.178 bars=7.0 n=21289 | 空: WR=0.215 bars=8.0 n=21289
+
+[setup vs grid] 同向同距离 (赢单中位耗时)
+  多 1ATR: setup 2.0根 vs grid 3.0根
+  多 2ATR: setup 4.0根 vs grid 5.0根
+  空 1ATR: setup 2.0根 vs grid 3.0根
+  空 2ATR: setup 5.0根 vs grid 5.0根
