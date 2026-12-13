@@ -1,0 +1,14 @@
+# C77 入场精度 × 止损缓冲 output
+# generated 2026-12-13T15:01:56Z
+
+# C77 入场精度 × 止损缓冲 FULL | signals=12506
+
+止损缓冲 0.05 ATR:
+  center  : fill=1.00 n=12506 WR=0.206 RR中位=7.04 E=+0.657 风险中位=0.15ATR
+  edge    : fill=0.80 n=10026 WR=0.034 RR中位=23.10 E=-0.178 风险中位=0.05ATR
+  confirm : fill=0.74 n=9196 WR=0.519 RR中位=1.01 E=+0.043 风险中位=0.63ATR
+
+止损缓冲 0.50 ATR:
+  center  : fill=1.00 n=12506 WR=0.405 RR中位=1.76 E=+0.118 风险中位=0.60ATR
+  edge    : fill=0.80 n=10026 WR=0.272 RR中位=2.31 E=-0.098 风险中位=0.50ATR
+  confirm : fill=0.74 n=9196 WR=0.651 RR中位=0.59 E=+0.034 风险中位=1.08ATR
