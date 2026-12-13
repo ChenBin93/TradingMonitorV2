@@ -1,0 +1,146 @@
+# C71 波动压缩/扩张 output
+# generated 2026-12-13T09:23:51Z
+
+## k=3, comp_pct=30
+# C71 波动压缩/扩张 FULL 2023-2026 | 20 标的 | n=7378
+  baseline: n=7378 WR=0.341 timeout=0.000 E=+0.024 bars=3.6 MFE=0.93 MAE=0.93
+
+[1] 压缩 → 3 根内扩张概率
+  compA: P(expA|压缩)=0.059 (n=3134) vs P(expA|非压缩)=0.051 (n=4244)
+  compB: P(expB|压缩)=0.001 (n=2660) vs P(expB|非压缩)=0.009 (n=4718)
+
+[2] 按压缩分层
+  compA=是: n=3134 WR=0.352 timeout=0.000 E=+0.055 bars=3.5 MFE=0.98 MAE=0.91
+  compA=否: n=4244 WR=0.333 timeout=0.000 E=+0.000 bars=3.6 MFE=0.90 MAE=0.95
+  compB=是: n=2660 WR=0.351 timeout=0.000 E=+0.052 bars=3.6 MFE=0.99 MAE=0.92
+  compB=否: n=4718 WR=0.336 timeout=0.000 E=+0.008 bars=3.5 MFE=0.90 MAE=0.94
+
+[3] 压缩 × 扩张 (A)
+  compA=True expA=True: n=186 WR=0.855 timeout=0.000 E=+1.565 bars=1.6 MFE=2.36 MAE=0.08
+  compA=True expA=False: n=2948 WR=0.320 timeout=0.000 E=-0.040 bars=3.6 MFE=0.90 MAE=0.96
+  compA=False expA=True: n=218 WR=0.885 timeout=0.000 E=+1.656 bars=1.5 MFE=2.42 MAE=-0.10
+  compA=False expA=False: n=4026 WR=0.304 timeout=0.000 E=-0.089 bars=3.7 MFE=0.81 MAE=1.01
+
+[4] 压缩 × 扩张 (B)
+  compB=True expB=True: n=3 WR=0.333 timeout=0.000 E=-0.000 bars=1.0 MFE=1.98 MAE=6.86
+  compB=True expB=False: n=2657 WR=0.351 timeout=0.000 E=+0.052 bars=3.6 MFE=0.99 MAE=0.91
+  compB=False expB=True: n=42 WR=0.429 timeout=0.000 E=+0.286 bars=1.1 MFE=0.41 MAE=3.74
+  compB=False expB=False: n=4676 WR=0.335 timeout=0.000 E=+0.005 bars=3.6 MFE=0.90 MAE=0.92
+
+[5] 分年
+  2023:
+      all: n=834 WR=0.361 timeout=0.001 E=+0.084 bars=3.6 MFE=1.00 MAE=0.92
+      compA: n=359 WR=0.385 timeout=0.003 E=+0.156 bars=3.4 MFE=1.06 MAE=0.91
+      compB: n=294 WR=0.354 timeout=0.000 E=+0.061 bars=3.4 MFE=1.03 MAE=0.97
+  2024:
+      all: n=2536 WR=0.341 timeout=0.000 E=+0.024 bars=3.6 MFE=0.92 MAE=0.94
+      compA: n=1053 WR=0.353 timeout=0.000 E=+0.060 bars=3.8 MFE=0.97 MAE=0.90
+      compB: n=895 WR=0.341 timeout=0.000 E=+0.022 bars=3.8 MFE=0.96 MAE=0.94
+  2025:
+      all: n=2539 WR=0.325 timeout=0.000 E=-0.024 bars=3.5 MFE=0.89 MAE=0.96
+      compA: n=1147 WR=0.350 timeout=0.000 E=+0.049 bars=3.4 MFE=0.96 MAE=0.90
+      compB: n=937 WR=0.348 timeout=0.000 E=+0.044 bars=3.5 MFE=0.99 MAE=0.90
+  2026:
+      all: n=1469 WR=0.357 timeout=0.001 E=+0.071 bars=3.6 MFE=0.99 MAE=0.89
+      compA: n=575 WR=0.332 timeout=0.000 E=-0.003 bars=3.3 MFE=0.99 MAE=0.93
+      compB: n=534 WR=0.371 timeout=0.000 E=+0.112 bars=3.4 MFE=1.04 MAE=0.88
+
+[6] 置换检验 (压缩 vs 非压缩 胜率差)
+  compA: diff=+0.018 p=0.056
+  compB: diff=+0.015 p=0.100
+
+## k=12, comp_pct=30
+# C71 波动压缩/扩张 FULL 2023-2026 | 20 标的 | n=7378
+  baseline: n=7378 WR=0.341 timeout=0.000 E=+0.024 bars=3.6 MFE=0.93 MAE=0.93
+
+[1] 压缩 → 3 根内扩张概率
+  compA: P(expA|压缩)=0.248 (n=3134) vs P(expA|非压缩)=0.205 (n=4244)
+  compB: P(expB|压缩)=0.024 (n=2660) vs P(expB|非压缩)=0.028 (n=4718)
+
+[2] 按压缩分层
+  compA=是: n=3134 WR=0.352 timeout=0.000 E=+0.055 bars=3.5 MFE=0.98 MAE=0.91
+  compA=否: n=4244 WR=0.333 timeout=0.000 E=+0.000 bars=3.6 MFE=0.90 MAE=0.95
+  compB=是: n=2660 WR=0.351 timeout=0.000 E=+0.052 bars=3.6 MFE=0.99 MAE=0.92
+  compB=否: n=4718 WR=0.336 timeout=0.000 E=+0.008 bars=3.5 MFE=0.90 MAE=0.94
+
+[3] 压缩 × 扩张 (A)
+  compA=True expA=True: n=776 WR=0.683 timeout=0.000 E=+1.049 bars=2.8 MFE=1.66 MAE=0.43
+  compA=True expA=False: n=2358 WR=0.243 timeout=0.000 E=-0.272 bars=3.7 MFE=0.76 MAE=1.07
+  compA=False expA=True: n=868 WR=0.700 timeout=0.000 E=+1.101 bars=2.9 MFE=1.72 MAE=0.38
+  compA=False expA=False: n=3376 WR=0.239 timeout=0.000 E=-0.283 bars=3.8 MFE=0.69 MAE=1.10
+
+[4] 压缩 × 扩张 (B)
+  compB=True expB=True: n=63 WR=0.349 timeout=0.000 E=+0.048 bars=1.9 MFE=1.42 MAE=2.26
+  compB=True expB=False: n=2597 WR=0.351 timeout=0.000 E=+0.052 bars=3.6 MFE=0.98 MAE=0.88
+  compB=False expB=True: n=132 WR=0.364 timeout=0.000 E=+0.091 bars=1.7 MFE=0.66 MAE=2.36
+  compB=False expB=False: n=4586 WR=0.335 timeout=0.000 E=+0.005 bars=3.6 MFE=0.91 MAE=0.90
+
+[5] 分年
+  2023:
+      all: n=834 WR=0.361 timeout=0.001 E=+0.084 bars=3.6 MFE=1.00 MAE=0.92
+      compA: n=359 WR=0.385 timeout=0.003 E=+0.156 bars=3.4 MFE=1.06 MAE=0.91
+      compB: n=294 WR=0.354 timeout=0.000 E=+0.061 bars=3.4 MFE=1.03 MAE=0.97
+  2024:
+      all: n=2536 WR=0.341 timeout=0.000 E=+0.024 bars=3.6 MFE=0.92 MAE=0.94
+      compA: n=1053 WR=0.353 timeout=0.000 E=+0.060 bars=3.8 MFE=0.97 MAE=0.90
+      compB: n=895 WR=0.341 timeout=0.000 E=+0.022 bars=3.8 MFE=0.96 MAE=0.94
+  2025:
+      all: n=2539 WR=0.325 timeout=0.000 E=-0.024 bars=3.5 MFE=0.89 MAE=0.96
+      compA: n=1147 WR=0.350 timeout=0.000 E=+0.049 bars=3.4 MFE=0.96 MAE=0.90
+      compB: n=937 WR=0.348 timeout=0.000 E=+0.044 bars=3.5 MFE=0.99 MAE=0.90
+  2026:
+      all: n=1469 WR=0.357 timeout=0.001 E=+0.071 bars=3.6 MFE=0.99 MAE=0.89
+      compA: n=575 WR=0.332 timeout=0.000 E=-0.003 bars=3.3 MFE=0.99 MAE=0.93
+      compB: n=534 WR=0.371 timeout=0.000 E=+0.112 bars=3.4 MFE=1.04 MAE=0.88
+
+[6] 置换检验 (压缩 vs 非压缩 胜率差)
+  compA: diff=+0.018 p=0.056
+  compB: diff=+0.015 p=0.100
+
+## k=3, comp_pct=20 (strict)
+# C71 波动压缩/扩张 FULL 2023-2026 | 20 标的 | n=7378
+  baseline: n=7378 WR=0.341 timeout=0.000 E=+0.024 bars=3.6 MFE=0.93 MAE=0.93
+
+[1] 压缩 → 3 根内扩张概率
+  compA: P(expA|压缩)=0.059 (n=2290) vs P(expA|非压缩)=0.053 (n=5088)
+  compB: P(expB|压缩)=0.000 (n=2035) vs P(expB|非压缩)=0.008 (n=5343)
+
+[2] 按压缩分层
+  compA=是: n=2290 WR=0.349 timeout=0.000 E=+0.046 bars=3.5 MFE=0.99 MAE=0.91
+  compA=否: n=5088 WR=0.338 timeout=0.000 E=+0.014 bars=3.6 MFE=0.91 MAE=0.95
+  compB=是: n=2035 WR=0.351 timeout=0.000 E=+0.053 bars=3.7 MFE=1.00 MAE=0.91
+  compB=否: n=5343 WR=0.338 timeout=0.000 E=+0.013 bars=3.5 MFE=0.91 MAE=0.95
+
+[3] 压缩 × 扩张 (A)
+  compA=True expA=True: n=135 WR=0.837 timeout=0.000 E=+1.511 bars=1.6 MFE=2.31 MAE=0.12
+  compA=True expA=False: n=2155 WR=0.318 timeout=0.000 E=-0.046 bars=3.6 MFE=0.91 MAE=0.96
+  compA=False expA=True: n=269 WR=0.888 timeout=0.000 E=+1.665 bars=1.5 MFE=2.43 MAE=-0.08
+  compA=False expA=False: n=4819 WR=0.307 timeout=0.000 E=-0.078 bars=3.7 MFE=0.82 MAE=1.00
+
+[4] 压缩 × 扩张 (B)
+  compB=True expB=True: n=1 WR=0.000 timeout=0.000 E=-1.000 bars=1.0 MFE=1.77 MAE=3.78
+  compB=True expB=False: n=2034 WR=0.351 timeout=0.000 E=+0.053 bars=3.7 MFE=1.00 MAE=0.91
+  compB=False expB=True: n=44 WR=0.432 timeout=0.000 E=+0.295 bars=1.1 MFE=0.49 MAE=3.95
+  compB=False expB=False: n=5299 WR=0.337 timeout=0.000 E=+0.010 bars=3.5 MFE=0.91 MAE=0.92
+
+[5] 分年
+  2023:
+      all: n=834 WR=0.361 timeout=0.001 E=+0.084 bars=3.6 MFE=1.00 MAE=0.92
+      compA: n=267 WR=0.361 timeout=0.004 E=+0.083 bars=3.4 MFE=1.04 MAE=0.95
+      compB: n=232 WR=0.358 timeout=0.000 E=+0.073 bars=3.5 MFE=1.03 MAE=0.93
+  2024:
+      all: n=2536 WR=0.341 timeout=0.000 E=+0.024 bars=3.6 MFE=0.92 MAE=0.94
+      compA: n=755 WR=0.354 timeout=0.000 E=+0.061 bars=3.8 MFE=0.99 MAE=0.90
+      compB: n=692 WR=0.329 timeout=0.000 E=-0.012 bars=3.9 MFE=0.94 MAE=0.93
+  2025:
+      all: n=2539 WR=0.325 timeout=0.000 E=-0.024 bars=3.5 MFE=0.89 MAE=0.96
+      compA: n=835 WR=0.357 timeout=0.000 E=+0.071 bars=3.5 MFE=0.99 MAE=0.89
+      compB: n=706 WR=0.357 timeout=0.000 E=+0.071 bars=3.7 MFE=1.01 MAE=0.90
+  2026:
+      all: n=1469 WR=0.357 timeout=0.001 E=+0.071 bars=3.6 MFE=0.99 MAE=0.89
+      compA: n=433 WR=0.316 timeout=0.000 E=-0.051 bars=3.2 MFE=0.97 MAE=0.95
+      compB: n=405 WR=0.373 timeout=0.000 E=+0.119 bars=3.5 MFE=1.06 MAE=0.86
+
+[6] 置换检验 (压缩 vs 非压缩 胜率差)
+  compA: diff=+0.011 p=0.184
+  compB: diff=+0.013 p=0.130
