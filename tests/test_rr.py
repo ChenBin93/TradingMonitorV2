@@ -90,5 +90,4 @@ def test_eta_hours_and_downgrade():
     assert main._eta_hours(mz) == 5.0
     mz15 = {**mz, "eta_tf": "15M", "target_tf": "15M"}
     assert main._eta_hours(mz15) == 1.25
-    assert main._downgrade("A") == "B"
-    assert main._downgrade("B") == "C"
+

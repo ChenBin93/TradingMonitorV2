@@ -76,10 +76,6 @@ def _eta_hours(mz):
     return bars * h
 
 
-def _downgrade(grade):
-    return {"A": "B", "B": "C", "C": "D", "D": "D"}.get(grade, grade)
-
-
 def _action(main_z):
     """当前该做什么: 重点观察 / 接近准备 / 等待"""
     st = (main_z or {}).get("state")
@@ -1213,10 +1209,15 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                       f"{rs_s}\n")
             if mz:
                 eta = _eta_bars(mz)
+                eh = _eta_hours(mz)
                 eta_s = (f" · 约{eta}根({mz.get('eta_tf') or mz.get('tf', '')})"
                          if eta else "")
-                if (item or {}).get("over_budget"):
-                    eta_s += " 超"
+                if eh is not None:
+                    eta_s += f"≈{eh:g}h"
+                    bgt = float((config.get("alerts") or {}).get(
+                        "holding_budget_hours", 0) or 0)
+                    if bgt and eh > bgt:
+                        eta_s += " 超"
                 lv_s = ""
                 if mz.get("stop") is not None and mz.get("target") is not None:
                     ttf = mz.get("target_tf") or ""
@@ -2332,19 +2333,6 @@ def do_scan(
                                 "start": (tfs.get("1h") or {}).get("vol_start")},
                         "diag": diag}
                 item["score"] = _opportunity_score(item)
-                # 持仓预算: 预计耗时超预算 → 降一级
-                budget = float((config.get("alerts") or {}).get(
-                    "holding_budget_hours", 0) or 0)
-                if budget > 0:
-                    mz0 = (setup or {}).get("main") or {}
-                    eh = _eta_hours(mz0)
-                    if eh is not None and eh > budget:
-                        item["over_budget"] = True
-                        item["eta_hours"] = round(eh, 1)
-                        sc0 = item["score"]
-                        sc0["grade"] = _downgrade(sc0.get("grade", "D"))
-                        sc0.setdefault("reasons", []).append(
-                            f"超{budget:g}h")
                 warnings[sym] = item
         except Exception as e:
             logger.debug(f"scan warn error {sym}: {e}")
@@ -3307,10 +3295,15 @@ async def async_main():
                     vt = _vol_tag(r["item"].get("vol"))
                     vt_s = f" · {vt}" if vt else ""
                     eta = _eta_bars(m)
+                    eh = _eta_hours(m)
                     eta_s = (f" · 约{eta}根({m.get('eta_tf') or m.get('tf', '')})"
                              if eta else "")
-                    if r["item"].get("over_budget"):
-                        eta_s += " 超"
+                    if eh is not None:
+                        eta_s += f"≈{eh:g}h"
+                        bgt = float((config.get("alerts") or {}).get(
+                            "holding_budget_hours", 0) or 0)
+                        if bgt and eh > bgt:
+                            eta_s += " 超"
                     lv_s = ""
                     if m.get("stop") is not None and m.get("target") is not None:
                         ttf = m.get("target_tf") or ""
