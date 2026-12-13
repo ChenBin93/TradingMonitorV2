@@ -80,3 +80,15 @@ def test_eta_bars():
     assert main._eta_bars(mz) == 9          # 0.9×3²+1
     assert main._eta_bars({"price": 1, "target": 1, "atr": 1}) == 1
     assert main._eta_bars({}) is None
+
+
+def test_eta_hours_and_downgrade():
+    mz = {"price": 100.0, "target": 102.0, "atr": 1.0,
+          "eta_tf": "1H", "target_tf": "1H"}
+    # d=2 → 0.9*4+1=4.6→5 根 → 5 小时
+    assert main._eta_bars(mz) == 5
+    assert main._eta_hours(mz) == 5.0
+    mz15 = {**mz, "eta_tf": "15M", "target_tf": "15M"}
+    assert main._eta_hours(mz15) == 1.25
+    assert main._downgrade("A") == "B"
+    assert main._downgrade("B") == "C"

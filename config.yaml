@@ -101,6 +101,7 @@ alerts:
   watch_digest_minutes: 60  # 等待区 (armed) 摘要间隔
   push_dedup_minutes: 0     # 0=内容不变不重推 (只在新 PA/状态/区域/等级变化时推)
   pa_cooldown_minutes: 15   # 5M PA 触发推送的最短间隔
+  holding_budget_hours: 4   # 预计耗时超预算 → 等级降一档
 
 # 预警图表推送 (需飞书应用开通 im:resource 权限; 全图表化一条消息)
 feishu_image:
