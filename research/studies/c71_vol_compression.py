@@ -190,6 +190,19 @@ def collect(df, sym):
     return rows
 
 
+def spearman(x, y):
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = x[ok], y[ok]
+    if len(x) < 20:
+        return np.nan
+    rx = pd.Series(x).rank().to_numpy()
+    ry = pd.Series(y).rank().to_numpy()
+    if rx.std() < 1e-12 or ry.std() < 1e-12:
+        return np.nan
+    return float(np.corrcoef(rx, ry)[0, 1])
+
+
 def stat(g):
     if len(g) == 0:
         return None
@@ -301,6 +314,22 @@ def main():
         show("    all", g)
         show("    compA", g[g.compA])
         show("    compB", g[g.compB])
+
+    print("\n[7] 目标时间 (仅赢单; 目标距离固定 1.5 ATR)")
+    w = rs[rs.outcome == "win"]
+    print(f"  winners n={len(w)}  median bars={w.bars.median():.1f} "
+          f"mean={w.bars.mean():.1f}")
+    print(f"  IC(bars, ATR分位)={spearman(w.bars, w.atr_pct):+.3f} | "
+          f"IC(bars, BBW分位)={spearman(w.bars, w.bbw_pct):+.3f}")
+    for col in ("atr_pct", "bbw_pct"):
+        q = pd.qcut(w[col], 5, labels=False, duplicates="drop")
+        med = w.groupby(q)["bars"].median()
+        line = " | ".join(f"Q{int(k)+1} {v:.1f}根" for k, v in med.items())
+        print(f"  {col}: {line}")
+    print(f"  压缩A赢单 bars={w[w.compA].bars.median():.1f} "
+          f"vs 非压缩 {w[~w.compA].bars.median():.1f}")
+    print(f"  压缩B赢单 bars={w[w.compB].bars.median():.1f} "
+          f"vs 非压缩 {w[~w.compB].bars.median():.1f}")
 
     print("\n[6] 置换检验 (压缩 vs 非压缩 胜率差)")
     for comp in ("compA", "compB"):
