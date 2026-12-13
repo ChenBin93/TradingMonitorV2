@@ -65,6 +65,18 @@ _ACTION_STYLE = {"重点观察": ("#ff4d4f", "🔴"),
                  "等待": ("#8c8c8c", "⚪"),
                  "无机会": ("#8c8c8c", "·")}
 
+def _vol_tag(vol):
+    """波动标签: 放=启动, 缩=压缩, 空=常态"""
+    if not vol:
+        return ""
+    z = vol.get("z")
+    if vol.get("start") or (z is not None and float(z) > 0.5):
+        return "放"
+    if vol.get("squeeze") or vol.get("state") == "低":
+        return "缩"
+    return ""
+
+
 _DEC_SHORT = {"1H_continuation": "顺1H", "HTF_watch": "等1H反转",
               "HTF_aligned": "顺高周期", "HTF_reversal_confirmed": "反转确认",
               "HTF_zone_broken": "区域失效"}
@@ -1150,6 +1162,9 @@ def _send_warning_chart(cache: KlineCache, sym: str,
             rs = (item or {}).get("rs") or {}
             rs_s = (f" · RS{rs['mom_pct']:.0f}"
                     if rs.get("mom_pct") is not None else "")
+            vt = _vol_tag((item or {}).get("vol"))
+            if vt:
+                rs_s += f" · {vt}"
             st = (item or {}).get("setup") or {}
             mz = st.get("main")
             sc = (item or {}).get("score") or {}
@@ -1923,6 +1938,7 @@ def do_scan(
                     "touches": [],
                     "breaks": [],
                     "bb": (float(ma[-1]), float(up[-1]), float(lo_[-1])),
+                    "vol_z": z,
                     "vol_state": vstate,
                     "squeeze": bool(squeeze(bbw)),
                     "vol_start": bool(vol_start(atr)),
@@ -2266,6 +2282,10 @@ def do_scan(
                         "rs": _rs_with_dir(rs_map.get(sym), bg),
                         "universe": univ_side,
                         "pa": pa,
+                        "vol": {"z": (tfs.get("1h") or {}).get("vol_z"),
+                                "state": (tfs.get("1h") or {}).get("vol_state"),
+                                "squeeze": (tfs.get("1h") or {}).get("squeeze"),
+                                "start": (tfs.get("1h") or {}).get("vol_start")},
                         "diag": diag}
                 item["score"] = _opportunity_score(item)
                 warnings[sym] = item
@@ -3227,6 +3247,8 @@ async def async_main():
                     rs = r["item"].get("rs") or {}
                     rs_s = (f" · RS{rs['mom_pct']:.0f}"
                             if rs.get("mom_pct") is not None else "")
+                    vt = _vol_tag(r["item"].get("vol"))
+                    vt_s = f" · {vt}" if vt else ""
                     lv_s = ""
                     if m.get("stop") is not None and m.get("target") is not None:
                         ttf = m.get("target_tf") or ""
@@ -3243,7 +3265,7 @@ async def async_main():
                             f"{_px(float(m['bottom']))}-{_px(float(m['top']))} "
                             f"{_SETUP_STATE_CN.get(m.get('state'), '')}"
                             f"{lv_s}"
-                            f" · RR{(m.get('rr') or 0):.1f}{rs_s}"
+                            f" · RR{(m.get('rr') or 0):.1f}{rs_s}{vt_s}"
                             f" · {r.get('reason', '')}"
                             f"{_position_ref(cache, config, r['sym'])}")
                     emoji = _ACTION_STYLE.get(act, ("", "" ))[1]
