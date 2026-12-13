@@ -1602,19 +1602,19 @@ def _attach_rr(setup, tfs, atr, atr_buf=None, pools=None,
         if not z:
             continue
         a = float(z.get("atr") or atr or 0) or 1.0
-        buf = float(atr_buf or atr or 0) or 1.0
         short = z.get("side") == "resistance"
         try:
             entry = float(z["price"])
             bottom, top = float(z["bottom"]), float(z["top"])
         except (KeyError, TypeError, ValueError):
             continue
-        stop = (top + STOP_ATR_MULT * buf if short
-                else bottom - STOP_ATR_MULT * buf)
-
         tfz = str(z.get("tf") or "")
         primary_tf = next((t for t in ("1H", "15M", "4H", "日线")
                            if t in tfz), "1H")
+        # 缓冲用主周期 ATR (1H 区域→ATR1H, 15M→ATR15)
+        buf = float((atr_by_tf or {}).get(primary_tf) or atr_buf or a) or 1.0
+        stop = (top + STOP_ATR_MULT * buf if short
+                else bottom - STOP_ATR_MULT * buf)
         cands = _zone_targets(pools.get(primary_tf), short,
                               bottom, top, a)
         target_tf = primary_tf

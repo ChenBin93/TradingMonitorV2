@@ -15,12 +15,13 @@ def test_rr_uses_atr_buf_for_stop():
     setup = {"main": dict(zone), "alternate": None}
     tfs = {"1h": {"levels": [SimpleNamespace(price=98.5)]},
            "4h": {}, "日线": {}}
-    main._attach_rr(setup, tfs, atr=2.0, atr_buf=0.5)
+    main._attach_rr(setup, tfs, atr=2.0, atr_buf=0.5,
+                    atr_by_tf={"1H": 2.0})
     m = setup["main"]
-    # 止损 = 101 + 0.5*0.5 = 101.25; 风险 0.75; 空间 2.0
-    assert abs(m["stop"] - 101.25) < 1e-9
+    # 1H 区域: 缓冲 0.5×ATR1H = 1.0 → 止损 102.0; 风险 1.5
+    assert abs(m["stop"] - 102.0) < 1e-9
     assert abs(m["target"] - 98.5) < 1e-9
-    assert abs(m["rr"] - round(2.0 / 0.75, 2)) < 1e-9
+    assert abs(m["rr"] - round(2.0 / 1.5, 2)) < 1e-9
 
 
 def test_rr_fallback_target():
@@ -28,7 +29,7 @@ def test_rr_fallback_target():
             "top": 100.0, "bottom": 99.0, "atr": 0.5}
     setup = {"main": dict(zone), "alternate": None}
     main._attach_rr(setup, {"1h": {"levels": []}, "4h": {}, "日线": {}},
-                    atr=0.5, atr_buf=0.2)
+                    atr=0.5, atr_buf=0.2, atr_by_tf={"15M": 0.2})
     m = setup["main"]
     # 无目标 → 1.5*atr(zone)=0.75 → 100.25
     assert abs(m["target"] - 100.25) < 1e-9
