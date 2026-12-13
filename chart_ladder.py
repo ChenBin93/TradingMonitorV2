@@ -155,13 +155,13 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
         if _near(p):
             lo, hi = min(lo, p), max(hi, p)
     far_setup = []
-    for price, _lab, _col in (trade or []):
+    for tp, _lab, _col in (trade or []):
         try:
-            price = float(price)
+            tp = float(tp)
         except (TypeError, ValueError):
             continue
-        if _near(price):
-            lo, hi = min(lo, price), max(hi, price)
+        if _near(tp):
+            lo, hi = min(lo, tp), max(hi, tp)
     for z in (zones or []) + (context_zones or []):
         if z.get("top") is None or z.get("bottom") is None:
             continue
