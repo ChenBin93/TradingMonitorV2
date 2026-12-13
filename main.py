@@ -62,6 +62,19 @@ def _eta_bars(mz):
 
 
 _TF_HOURS = {"5M": 1 / 12, "15M": 0.25, "1H": 1.0, "4H": 4.0, "日线": 24.0}
+SWING_ATR = 2.5   # c74: 一个典型波段约 2.5 ATR
+
+
+def _swings(mz):
+    """目标距离相当于几个典型波段"""
+    try:
+        a = float(mz.get("eta_atr") or mz.get("atr") or 0)
+        d = abs(float(mz["target"]) - float(mz["price"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if a <= 0:
+        return None
+    return round(d / a / SWING_ATR, 1)
 
 
 def _eta_hours(mz):
@@ -1221,10 +1234,12 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                 lv_s = ""
                 if mz.get("stop") is not None and mz.get("target") is not None:
                     ttf = mz.get("target_tf") or ""
+                    sw = _swings(mz)
+                    sw_s = f"≈{sw:.1f}段" if sw is not None else ""
                     lv_s = (f" · 入{_px(float(mz['price']))}"
                             f" 止{_px(float(mz['stop']))}"
                             f" 标{_px(float(mz['target']))}"
-                            f"{f'({ttf})' if ttf else ''}")
+                            f"{f'({ttf})' if ttf else ''}{sw_s}")
                     if mz.get("ext_target") is not None:
                         lv_s += (f" 延{_px(float(mz['ext_target']))}"
                                  f"({mz.get('ext_tf', '')})")
@@ -3307,10 +3322,12 @@ async def async_main():
                     lv_s = ""
                     if m.get("stop") is not None and m.get("target") is not None:
                         ttf = m.get("target_tf") or ""
+                        sw = _swings(m)
+                        sw_s = f"≈{sw:.1f}段" if sw is not None else ""
                         lv_s = (f" · 入{_px(float(m['price']))}"
                                 f" 止{_px(float(m['stop']))}"
                                 f" 标{_px(float(m['target']))}"
-                                f"{f'({ttf})' if ttf else ''}")
+                                f"{f'({ttf})' if ttf else ''}{sw_s}")
                         if m.get("ext_target") is not None:
                             lv_s += (f" 延{_px(float(m['ext_target']))}"
                                      f"({m.get('ext_tf', '')})")

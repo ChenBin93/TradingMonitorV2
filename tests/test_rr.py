@@ -91,3 +91,9 @@ def test_eta_hours_and_downgrade():
     mz15 = {**mz, "eta_tf": "15M", "target_tf": "15M"}
     assert main._eta_hours(mz15) == 1.25
 
+
+
+def test_swings():
+    mz = {"price": 100.0, "target": 105.0, "atr": 1.0}
+    assert main._swings(mz) == 2.0      # 5 ATR / 2.5
+    assert main._swings({"price": 100, "target": 100, "atr": 1}) == 0.0
