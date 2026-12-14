@@ -1,0 +1,24 @@
+# C86 OB 合力 × HVN/POC output
+# generated 2026-12-14T06:52:29Z
+
+# C86 OB 合力 × HVN/POC FULL | OB首触=693
+
+按合力数 (BB+HTF+FVG+TIME+HVN):
+  合力=0               n<25
+  合力=1               n<25
+  合力=2               n= 215 WR=0.330 MFE=1.98 MAE=2.17 差=-0.15
+  合力=3+              n= 465 WR=0.404 MFE=2.08 MAE=2.07 差=+0.06
+
+单因子:
+  bb=是               n= 215 WR=0.433 MFE=2.18 MAE=1.90 差=+0.18
+  bb=否               n= 478 WR=0.354 MFE=1.98 MAE=2.17 差=-0.08
+  htf=是              n= 661 WR=0.383 MFE=2.07 MAE=2.12 差=-0.02
+  htf=否              n=  32 WR=0.281 MFE=1.75 MAE=1.86 差=+0.22
+  fvg=是              n= 670 WR=0.378 MFE=2.03 MAE=2.12 差=-0.05
+  fvg=否              n<25
+  time=是             n= 205 WR=0.439 MFE=2.27 MAE=1.78 差=+0.19
+  time=否             n= 488 WR=0.352 MFE=1.97 MAE=2.17 差=-0.11
+  hvn=是              n= 309 WR=0.408 MFE=2.23 MAE=2.14 差=+0.06
+  hvn=否              n= 384 WR=0.354 MFE=1.98 MAE=2.06 差=-0.09
+  poc=是              n= 146 WR=0.397 MFE=2.23 MAE=2.38 差=-0.10
+  poc=否              n= 547 WR=0.373 MFE=2.02 MAE=2.05 差=+0.00
