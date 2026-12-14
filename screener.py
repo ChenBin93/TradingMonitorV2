@@ -128,8 +128,11 @@ def screen(okx, config):
               if classify_crypto(closes, s, spots) == "crypto"}
     if bench in closes:
         crypto[bench] = closes[bench]
-    if len(crypto) < 10:
-        raise RuntimeError(f"screener: too few crypto ({len(crypto)})")
+    min_n = int(cfg.get("min_crypto", 60))
+    if len(crypto) < min_n:
+        raise RuntimeError(
+            f"screener: too few crypto ({len(crypto)} < {min_n}) "
+            f"— 可能是接口限流, 保留旧池")
     rs = compute_rs_groups(crypto, benches={"crypto": bench})
     pools = select_universe(rs, int(cfg.get("long_n", 20)),
                             int(cfg.get("short_n", 20)),

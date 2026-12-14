@@ -79,6 +79,7 @@ universe:
   long_n: 20
   short_n: 20
   scan_n: 250        # 从 OKX USDT 永续按成交额取前 N 个 (仅币)
+  min_crypto: 60     # 识别出的币少于该数 → 视为失败, 保留旧池
   bars: 300          # 每标的拉取的 1H 根数
   workers: 6
   bench: BTC/USDT:USDT

@@ -1388,7 +1388,9 @@ def _refresh_universe(symbols, cache, config, rs_map=None):
     try:
         import screener as _scr
         p = _scr.load_pool()
-        if p and p.get("date") == today.strftime("%Y-%m-%d") and p.get("long"):
+        if (p and p.get("date") == today.strftime("%Y-%m-%d")
+                and len(p.get("long") or []) >= 10
+                and len(p.get("short") or []) >= 10):
             _RS_UNIVERSE.update({"date": today,
                                  "long": set(p["long"]),
                                  "short": set(p["short"])})
@@ -3069,7 +3071,10 @@ async def async_main():
             import screener as _scr
             pool = _scr.load_pool()
             today_s = datetime.utcnow().strftime("%Y-%m-%d")
-            if not pool or pool.get("date") != today_s or not pool.get("long"):
+            partial = (not pool
+                       or len(pool.get("long") or []) < 10
+                       or len(pool.get("short") or []) < 10)
+            if partial or pool.get("date") != today_s:
                 pool = await asyncio.get_event_loop().run_in_executor(
                     None, _scr.screen, okx, config)
                 _scr.save_pool(pool)
