@@ -140,6 +140,19 @@ smc:
     origin_mode: leg_extreme         # last_opposite=最后反向K; leg_extreme=腿起点(最近swing low/high)反向K
     max_zones: 40
 
+# 板块共振 (手工板块表: data/sectors.json; 3D 波动归一横截面动量)
+sectors:
+  enabled: true
+  file: data/sectors.json
+
+# 资金流 (OKX rubik 日频): 展示 + 极端值 veto
+flow:
+  enabled: true
+  max_funding: 0.05      # %/8h; 多头 veto 阈值, 空头对称
+  max_ls: 3.0            # 多空账户比过高 → 多头拥挤
+  min_ls: 0.5            # 过低 → 空头拥挤
+  sector_veto_z: 1.0     # 板块 3D z 超过 ±该值 → 逆向方向 veto
+
 # 斐波那契回调 — 统一用 1H 波段, 只展示回调程度 (顶部 斐回调N% + 图上 0.5-0.7 带)
 fib:
   enabled: true

@@ -107,6 +107,23 @@ _ACTION_STYLE = {"重点观察": ("#ff4d4f", "🔴"),
                  "等待": ("#8c8c8c", "⚪"),
                  "无机会": ("#8c8c8c", "·")}
 
+def _pool_tag(item):
+    """池内元信息: 板块方向 + 资金方向 + 资金费率极端"""
+    m = (item or {}).get("pool_meta") or {}
+    parts = []
+    sec, mom = m.get("sector"), m.get("sector_mom")
+    if sec and mom is not None:
+        arrow = "↑" if float(mom) > 0.2 else "↓" if float(mom) < -0.2 else ""
+        parts.append(f"板{sec}{arrow}")
+    ft = m.get("flow_tag")
+    if ft:
+        parts.append(ft)
+    fr = m.get("funding")
+    if fr is not None and abs(float(fr)) >= 0.05:
+        parts.append("费高" if float(fr) > 0 else "费负")
+    return (" · " + " · ".join(parts)) if parts else ""
+
+
 def _vol_tag(vol):
     """波动标签: 放=启动, 缩=压缩, 空=常态"""
     if not vol:
@@ -136,7 +153,8 @@ _LAST_SETUP: dict[str, dict] = {}
 _PUSH_STATE: dict[str, tuple] = {}
 _L3_STATE: dict[tuple, float] = {}
 # 每日 RS 候选池
-_RS_UNIVERSE: dict = {"date": None, "long": set(), "short": set()}
+_RS_UNIVERSE: dict = {"date": None, "long": set(), "short": set(),
+                      "meta": {}}
 # 等待区摘要上次发送时间
 _LAST_DIGEST_TS = 0.0
 
@@ -1230,6 +1248,7 @@ def _send_warning_chart(cache: KlineCache, sym: str,
             rs = (item or {}).get("rs") or {}
             rs_s = (f" · RS{rs['mom_pct']:.0f}"
                     if rs.get("mom_pct") is not None else "")
+            rs_s += _pool_tag(item)
             fb1 = ((item or {}).get("fib") or {}).get("1h")
             if fb1:
                 rs_s += (f" · 斐回调{fb1['retrace'] * 100:.1f}%"
@@ -1424,7 +1443,8 @@ def _refresh_universe(symbols, cache, config, rs_map=None):
                 and len(p.get("short") or []) >= 10):
             _RS_UNIVERSE.update({"date": today,
                                  "long": set(p["long"]),
-                                 "short": set(p["short"])})
+                                 "short": set(p["short"]),
+                                 "meta": p.get("meta") or {}})
             return _RS_UNIVERSE
     except Exception:
         pass
@@ -2326,9 +2346,11 @@ def do_scan(
             warns = _merge_warnings(warns or [], tfs)
             # 每日候选池归属 (多/空/池外)
             univ_side = None
+            pool_meta = {}
             if univ:
                 univ_side = ("long" if sym in univ["long"]
                              else "short" if sym in univ["short"] else None)
+                pool_meta = (univ.get("meta") or {}).get(sym) or {}
             # ── 背景/setup 过滤: 只推与 bias 同向且区域就位的预警 ──
             sf_cfg = (config.get("alerts") or {}).get("setup_filter") or {}
             bg_bias = (bg or {}).get("bias")
@@ -2382,6 +2404,7 @@ def do_scan(
                     "main": (setup or {}).get("main"),
                     "rs": _rs_with_dir(rs_map.get(sym), bg),
                     "universe": univ_side,
+                    "pool_meta": pool_meta,
                     "pa": pa,
                     "price": float((tfs.get("1h") or {}).get("price") or 0),
                 }
@@ -2437,6 +2460,7 @@ def do_scan(
                         "setup": setup,
                         "rs": _rs_with_dir(rs_map.get(sym), bg),
                         "universe": univ_side,
+                    "pool_meta": pool_meta,
                         "pa": pa,
                         "vol": {"z": (tfs.get("1h") or {}).get("vol_z"),
                                 "state": (tfs.get("1h") or {}).get("vol_state"),
@@ -3420,6 +3444,7 @@ async def async_main():
                         vt_s += " · 叠HVN"
                     if m.get("time_overlap"):
                         vt_s += " · 叠前日"
+                    vt_s += _pool_tag(r["item"])
                     eta = _eta_bars(m)
                     eh = _eta_hours(m)
                     eta_s = (f" · 约{eta}根({m.get('eta_tf') or m.get('tf', '')})"

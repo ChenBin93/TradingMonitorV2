@@ -348,7 +348,7 @@ def verdict(score):
     return "中性"
 
 
-def select_universe(rs_map, long_n=20, short_n=20, exclude=()):
+def select_universe(rs_map, long_n=20, short_n=20, exclude=(), veto=None):
     """按方向质量选每日候选池
 
     多头池 = long_quality 前 N; 空头池 = short_quality 前 N。
@@ -357,24 +357,37 @@ def select_universe(rs_map, long_n=20, short_n=20, exclude=()):
     """
     items = []
     skip = set(exclude or ())
+    veto = veto or {}
+    vlong = set(veto.get("long") or ())
+    vshort = set(veto.get("short") or ())
     for sym, rs in (rs_map or {}).items():
         if sym in skip:
             continue
         lq = direction_score(rs, "long")
         sq = direction_score(rs, "short")
-        if lq is None or sq is None:
+        if sym in vlong:                 # 资金/板块对该方向不利
+            lq = None
+        if sym in vshort:
+            sq = None
+        if lq is None and sq is None:
             continue
-        items.append((sym, float(lq), float(sq)))
+        items.append((sym, lq, sq))
     if not items:
         return {"long": set(), "short": set()}
-    long_rank = sorted(items, key=lambda x: -x[1])
-    short_rank = sorted(items, key=lambda x: -x[2])
+    long_rank = sorted([x for x in items if x[1] is not None],
+                       key=lambda x: -x[1])
+    short_rank = sorted([x for x in items if x[2] is not None],
+                        key=lambda x: -x[2])
     lset = {x[0] for x in long_rank[:long_n]}
     sset = {x[0] for x in short_rank[:short_n]}
     scores = {s: (lq, sq) for s, lq, sq in items}
     for sym in list(lset & sset):
         lq, sq = scores[sym]
-        if lq >= sq:
+        if sq is None:
+            sset.discard(sym)
+        elif lq is None:
+            lset.discard(sym)
+        elif lq >= sq:
             sset.discard(sym)
         else:
             lset.discard(sym)
