@@ -154,9 +154,15 @@ def main():
     for tag, mask in (("重合", rs.overlap_create),
                       ("不重合", ~rs.overlap_create)):
         show(tag, rs[(rs.side == 1) & mask])
-    print("  按类型:")
+    print("  按类型 (触碰时):")
     for kind in ("OB", "FVG"):
         for tag, mask in (("重合", rs.overlap), ("不重合", ~rs.overlap)):
+            show(f"{kind}-{tag}",
+                 rs[(rs.side == 1) & (rs.kind == kind) & mask])
+    print("  按类型 (创建时):")
+    for kind in ("OB", "FVG"):
+        for tag, mask in (("重合", rs.overlap_create),
+                          ("不重合", ~rs.overlap_create)):
             show(f"{kind}-{tag}",
                  rs[(rs.side == 1) & (rs.kind == kind) & mask])
 
@@ -168,9 +174,15 @@ def main():
     for tag, mask in (("重合", rs.overlap_create),
                       ("不重合", ~rs.overlap_create)):
         show(tag, rs[(rs.side == -1) & mask])
-    print("  按类型:")
+    print("  按类型 (触碰时):")
     for kind in ("OB", "FVG"):
         for tag, mask in (("重合", rs.overlap), ("不重合", ~rs.overlap)):
+            show(f"{kind}-{tag}",
+                 rs[(rs.side == -1) & (rs.kind == kind) & mask])
+    print("  按类型 (创建时):")
+    for kind in ("OB", "FVG"):
+        for tag, mask in (("重合", rs.overlap_create),
+                          ("不重合", ~rs.overlap_create)):
             show(f"{kind}-{tag}",
                  rs[(rs.side == -1) & (rs.kind == kind) & mask])
 
