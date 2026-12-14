@@ -51,3 +51,59 @@ def test_pool_roundtrip():
         got = screener.load_pool(path)
         assert got == pool
         assert screener.pool_symbols(got) == ["A/USDT:USDT", "B/USDT:USDT"]
+
+
+def test_all_candidates_turnover_floor():
+    class FakeOKX:
+        def get_top_markets(self, n):
+            return [("BTC/USDT:USDT", 5e9), ("AAA/USDT:USDT", 50e6),
+                    ("BBB/USDT:USDT", 1e6), ("NVDA/USDT:USDT", 80e6),
+                    ("CCC/USDT:USDT", 5e6)]
+
+    stats = {}
+    out = screener.all_candidates(FakeOKX(), 250, 5e6, stats)
+    assert out == ["BTC/USDT:USDT", "AAA/USDT:USDT", "CCC/USDT:USDT"]
+    assert stats["dropped_turnover"] == 1
+    assert stats["dropped_noncrypto"] == 1
+
+
+def test_fetch_closes_coverage_filter():
+    base = pd.Timestamp("2026-01-01")
+    step = pd.Timedelta(hours=1)
+
+    class FakeOKX:
+        def fetch_ohlcv(self, sym, tf, limit):
+            if sym == "GAP/USDT:USDT":
+                ts = ([base + i * step for i in range(150)]
+                      + [base + (400 + i) * step for i in range(150)])
+            else:
+                ts = [base + i * step for i in range(300)]
+            return [dict(timestamp=t, open=1.0, high=1.0, low=1.0,
+                         close=1.0, volume=1.0) for t in ts]
+
+    full = pd.DatetimeIndex([base + i * step for i in range(300)])
+    assert abs(screener._coverage(full) - 1.0) < 1e-9
+
+    stats = {}
+    out = screener.fetch_closes(FakeOKX(), ["OK/USDT:USDT", "GAP/USDT:USDT"],
+                               300, 1, min_coverage=0.98, stats=stats)
+    assert set(out) == {"OK/USDT:USDT"}
+    assert stats.get("gap") == 1
+
+
+def test_fetch_activity_empty_ratio():
+    class FakeOKX:
+        def fetch_ohlcv(self, sym, tf, limit):
+            bars = []
+            for i in range(200):
+                flat = sym.startswith("THIN") and i % 2 == 0
+                bars.append(dict(
+                    timestamp=pd.Timestamp("2026-01-01") + pd.Timedelta(minutes=5 * i),
+                    open=1.0, high=1.0 if flat else 2.0,
+                    low=1.0, close=1.0, volume=0.0 if flat else 5.0))
+            return bars
+
+    act = screener.fetch_activity(FakeOKX(), ["THICK/USDT:USDT",
+                                              "THIN/USDT:USDT"], 300, 1)
+    assert act["THICK/USDT:USDT"] == 0.0
+    assert abs(act["THIN/USDT:USDT"] - 0.5) < 1e-9

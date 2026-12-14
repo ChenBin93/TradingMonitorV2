@@ -2,10 +2,12 @@
 """每日全市场 RS 选池 (OKX USDT 永续, 仅币)
 
 流程:
-  1. 取 OKX USDT 永续按 24h 成交额前 N (默认 250), 排除股票/金属代币
-  2. 每个标的拉 300 根 1H 收盘 (约 12 天)
-  3. 波动归一 RS: 对 BTC 超额 + 对同类等权篮子抗跌
-  4. 选多头/空头各 20, 写入 data/universe.json (每天一次)
+  1. 取 OKX USDT 永续按 24h 成交额前 N (默认 250), 排除股票/金属代币,
+     并剔除 24h 成交额 < min_turnover 的合约 (流动性差 → 分钟级跳空)
+  2. 5m 空心 bar 占比 > max_5m_empty 剔除 (成交量稀薄 → 分钟级跳空)
+  3. 每个标的拉 300 根 1H 收盘 (约 12 天), 1H 覆盖率 < min_bars_coverage 剔除
+  4. 波动归一 RS: 对 BTC 超额 + 对同类等权篮子抗跌
+  5. 选多头/空头各 20, 写入 data/universe.json (每天一次)
 
 限速: OKX 行情接口约 20 次/秒, 内部节流 0.05s/次。
 """
@@ -34,28 +36,92 @@ def _throttle(min_interval=0.05):
         _RATE_LAST[0] = time.time()
 
 
-def all_candidates(okx, n=250):
-    """按成交额取前 N 个 USDT 永续, 只留币"""
-    top = okx.get_top_symbols(n)
-    out = [s for s in top if asset_class(s) == "crypto"]
-    if "BTC/USDT:USDT" not in out:
+def all_candidates(okx, n=250, min_turnover=0.0, stats=None):
+    """按成交额取前 N 个 USDT 永续, 只留币; 低于 min_turnover 剔除"""
+    if hasattr(okx, "get_top_markets"):
+        markets = okx.get_top_markets(n)
+    else:                                   # 兼容旧接口 (无成交额)
+        markets = [(s, None) for s in okx.get_top_symbols(n)]
+    out, illiquid, noncrypto = [], 0, 0
+    for sym, vol in markets:
+        if asset_class(sym) != "crypto":
+            noncrypto += 1
+            continue
+        if min_turnover > 0 and vol is not None and vol < min_turnover:
+            illiquid += 1
+            continue
+        out.append(sym)
+    if "BTC/USDT:USDT" not in out:          # 基准必须保留
         out.append("BTC/USDT:USDT")
+    if stats is not None:
+        stats.update(top_n=len(markets), dropped_turnover=illiquid,
+                     dropped_noncrypto=noncrypto)
     return out
 
 
-def fetch_closes(okx, symbols, limit=300, workers=6):
-    """并发拉 1H 收盘 → {symbol: Series}"""
+def fetch_activity(okx, symbols, limit=300, workers=6):
+    """5m 空心 bar 占比 (high==low 或 volume==0) → {symbol: ratio}
+
+    OKX 对无成交的分钟也会补一根平盘 bar, 所以缺 bar 检查抓不到
+    "分钟级跳空/不连续"; 空心 bar 占比才是流动性稀薄的直接代理。
+    """
     out = {}
+
+    def _one(sym):
+        try:
+            _throttle()
+            bars = okx.fetch_ohlcv(sym, "5m", limit)
+            if len(bars) < 100:
+                return None
+            empty = sum(1 for b in bars
+                        if b["high"] == b["low"] or not b["volume"])
+            return sym, empty / len(bars)
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for r in ex.map(_one, symbols):
+            if r is not None:
+                out[r[0]] = r[1]
+    return out
+
+
+def _coverage(idx):
+    """时间戳覆盖率 = 实际根数 / 按中位间隔应有的根数"""
+    if len(idx) < 2:
+        return 0.0
+    step = pd.Series(idx).diff().median()
+    if step is None or step <= pd.Timedelta(0):
+        return 0.0
+    expected = int(round((idx[-1] - idx[0]) / step)) + 1
+    return len(idx) / expected if expected > 0 else 0.0
+
+
+def fetch_closes(okx, symbols, limit=300, workers=6, min_coverage=0.0,
+                 stats=None):
+    """并发拉 1H 收盘 → {symbol: Series}; 覆盖率不足的标的剔除"""
+    out = {}
+    lock = threading.Lock()
+
+    def _bump(key):
+        if stats is not None:
+            with lock:
+                stats[key] = stats.get(key, 0) + 1
 
     def _one(sym):
         try:
             _throttle()
             bars = okx.fetch_ohlcv(sym, "1h", limit)
             if len(bars) < 200:
+                _bump("too_short")
                 return None
             idx = pd.DatetimeIndex([b["timestamp"] for b in bars])
+            if min_coverage > 0 and _coverage(idx) < min_coverage:
+                _bump("gap")
+                return None
             return sym, pd.Series([b["close"] for b in bars], index=idx)
         except Exception:
+            _bump("error")
             return None
 
     with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -112,14 +178,26 @@ def screen(okx, config):
     cfg = (config or {}).get("universe") or {}
     n = int(cfg.get("scan_n", 250))
     bench = cfg.get("bench", "BTC/USDT:USDT")
-    syms = all_candidates(okx, n)
+    min_turnover = float(cfg.get("min_turnover", 0) or 0)
+    min_cov = float(cfg.get("min_bars_coverage", 0) or 0)
+    max_empty = float(cfg.get("max_5m_empty", 0) or 0)
+    stats = {}
+    syms = all_candidates(okx, n, min_turnover, stats)
     extra = set(cfg.get("exclude") or [])
     syms = [s for s in syms if s not in extra]
+    dropped_empty = 0
+    if max_empty > 0:                       # 5m 空心 bar 过多 → 剔除
+        act = fetch_activity(okx, syms, int(cfg.get("workers", 6)))
+        keep = [s for s in syms if act.get(s, 0.0) <= max_empty]
+        dropped_empty = len(syms) - len(keep)
+        syms = keep
     for ref in REF_SYMBOLS.values():
         if ref not in syms and ref != bench:
             syms.append(ref)
+    cstats = {}
     closes = fetch_closes(okx, syms, int(cfg.get("bars", 300)),
-                          int(cfg.get("workers", 6)))
+                          int(cfg.get("workers", 6)),
+                          min_coverage=min_cov, stats=cstats)
     if not closes:
         raise RuntimeError("screener: no closes fetched")
     # 只保留币: 显式名单 + 相关性分类
@@ -142,6 +220,18 @@ def screen(okx, config):
         "long": sorted(pools["long"]),
         "short": sorted(pools["short"]),
         "scanned": len(rs),
+        "filters": {
+            "min_turnover": min_turnover,
+            "min_bars_coverage": min_cov,
+            "max_5m_empty": max_empty,
+            "top_n": stats.get("top_n"),
+            "dropped_turnover": stats.get("dropped_turnover", 0),
+            "dropped_empty": dropped_empty,
+            "dropped_noncrypto": stats.get("dropped_noncrypto", 0),
+            "dropped_gap": cstats.get("gap", 0),
+            "dropped_short": cstats.get("too_short", 0),
+            "dropped_error": cstats.get("error", 0),
+        },
         "generated_at": datetime.utcnow().isoformat(timespec="seconds"),
     }
 

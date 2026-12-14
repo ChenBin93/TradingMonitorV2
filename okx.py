@@ -117,8 +117,8 @@ class OKXClient:
         self._on_reconnect = None  # WS 重连回调 (main.py 用于缓存重建)
 
     # --- REST ---
-    def get_top_symbols(self, n: int, quote: str = "USDT") -> list[str]:
-        """按 24h 成交额取前 N 个 USDT 永续 — 全走公开接口 (不依赖 API key)"""
+    def get_top_markets(self, n: int, quote: str = "USDT") -> list[tuple[str, float]]:
+        """按 24h 成交额取前 N 个 USDT 永续 → [(symbol, 24h 成交额 USDT)]"""
         import requests
         base = "https://www.okx.com/api/v5"
         inst = requests.get(f"{base}/public/instruments",
@@ -140,7 +140,11 @@ class OKXClient:
             sym = iid.replace(f"-{quote}-SWAP", f"/{quote}:{quote}")
             rows.append((vol.get(iid, 0.0), sym))
         rows.sort(reverse=True)
-        return [s for _, s in rows[:n]]
+        return [(sym, v) for v, sym in rows[:n]]
+
+    def get_top_symbols(self, n: int, quote: str = "USDT") -> list[str]:
+        """按 24h 成交额取前 N 个 USDT 永续 — 全走公开接口 (不依赖 API key)"""
+        return [s for s, _ in self.get_top_markets(n, quote)]
 
     def get_spot_bases(self, quote: str = "USDT") -> set:
         """有 USDT 现货的币种 (公开接口)"""

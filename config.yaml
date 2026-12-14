@@ -78,8 +78,11 @@ universe:
   enabled: true
   long_n: 20
   short_n: 20
-  scan_n: 250        # 从 OKX USDT 永续按成交额取前 N 个 (仅币)
-  min_crypto: 60     # 识别出的币少于该数 → 视为失败, 保留旧池
+  scan_n: 250        # 从 OKX USDT 永续按 24h 成交额取前 N 个 (仅币)
+  min_turnover: 5000000   # 24h 成交额下限 (USDT); 低于此多为跳空/缺口合约
+  min_bars_coverage: 0.98 # 1H K 线覆盖率下限; 缺口过多剔除
+  max_5m_empty: 0.05      # 5m 空心 bar 占比上限 (无成交/平盘); 过高剔除
+  min_crypto: 40     # 识别出的币少于该数 → 视为接口异常, 保留旧池
   bars: 300          # 每标的拉取的 1H 根数
   workers: 6
   bench: BTC/USDT:USDT

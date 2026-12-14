@@ -3147,10 +3147,15 @@ async def async_main():
             if pool_syms:
                 symbols = pool_syms
                 pool_date = pool.get("date")
+                _flt = pool.get("filters") or {}
+                _ft = (f" · 门槛≥{_flt['min_turnover'] / 1e6:.0f}M"
+                       f" 剔除 {_flt.get('dropped_turnover', 0)} 低流动"
+                       f"/{_flt.get('dropped_gap', 0)} 缺口"
+                       if _flt.get("min_turnover") else "")
                 logger.info(f"Universe pool {pool.get('date')}: "
                             f"{len(pool.get('long') or [])} long / "
                             f"{len(pool.get('short') or [])} short, "
-                            f"{pool.get('scanned', 0)} scanned")
+                            f"{pool.get('scanned', 0)} scanned{_ft}")
         except Exception as e:
             pool_retry_ts = time.time() + 1800
             logger.warning(f"Universe screen failed, fallback watchlist: {e}")
