@@ -250,8 +250,11 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
                 if lv618 is not None:
                     axR.axhline(float(lv618), color="#a9c4e0", linewidth=0.8,
                                 linestyle="-.", alpha=0.75, zorder=1.4)
-                tag = "斐0.5-0.7" + ("·现价" if fib.get("in_band") else "")
-                axR.text(0.012, mid_fb, tag,
+                pct = fib.get("retrace")
+                pct_s = f" {pct * 100:.1f}%" if pct is not None else ""
+                tag = (f"斐0.5-0.7{pct_s}"
+                       + ("·带内" if fib.get("in_band") else ""))
+                axR.text(0.03, mid_fb, tag,
                          transform=axR.get_yaxis_transform(),
                          color="#c2d6ea", fontsize=6.2, va="center",
                          ha="left", alpha=0.95, zorder=7,

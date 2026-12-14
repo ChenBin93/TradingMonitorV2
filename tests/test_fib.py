@@ -56,14 +56,3 @@ def test_short_leg_ignored():
     df = _frame([(0, 100), (20, 100.2), (40, 101.5), (44, 101.0)])
     assert fib.active_leg(df, _atr()) is None
 
-
-def test_tag_zones():
-    df = _frame([(0, 105), (20, 100), (40, 120), (44, 109.5)])
-    leg = fib.active_leg(df, _atr())
-    zones = [
-        {"bottom": 108.5, "top": 109.5},
-        {"bottom": 118.0, "top": 119.0},
-    ]
-    fib.tag_zones(zones, leg, _atr())
-    assert zones[0]["meta"]["fib_overlap"] is True
-    assert zones[1]["meta"]["fib_overlap"] is False

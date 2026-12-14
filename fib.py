@@ -97,18 +97,3 @@ def active_leg(df, atr, k=2, lookback=200, min_leg_atr=1.5,
         "age": int(n - 1 - i1),
     }
 
-
-def tag_zones(zones, leg, atr, tol_atr=0.2):
-    """区域与 0.5-0.7 回调带重合 → meta["fib_overlap"] (仅展示)"""
-    if not zones or not leg:
-        return
-    a = float(atr[-1]) if atr is not None and len(atr) else 0.0
-    tol = tol_atr * a if np.isfinite(a) and a > 0 else 0.0
-    lo, hi = leg["band"]
-    for z in zones:
-        try:
-            bottom, top = float(z["bottom"]), float(z["top"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        meta = z.setdefault("meta", {})
-        meta["fib_overlap"] = bool(bottom <= hi + tol and top >= lo - tol)
