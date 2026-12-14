@@ -1097,7 +1097,10 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                     if key in seen:
                         continue
                     seen.add(key)
-                    out.append({**z, "tf": label})
+                    zz = {**z, "tf": label}
+                    if (z.get("meta") or {}).get("bb_overlap"):
+                        zz["label"] = f"{zz.get('label', '')}+BB"
+                    out.append(zz)
                     if len(out) >= n:
                         break
                 return out
@@ -3314,6 +3317,8 @@ async def async_main():
                             if rs.get("mom_pct") is not None else "")
                     vt = _vol_tag(r["item"].get("vol"))
                     vt_s = f" · {vt}" if vt else ""
+                    if m.get("bb_overlap"):
+                        vt_s += " · 叠BB"
                     eta = _eta_bars(m)
                     eh = _eta_hours(m)
                     eta_s = (f" · 约{eta}根({m.get('eta_tf') or m.get('tf', '')})"

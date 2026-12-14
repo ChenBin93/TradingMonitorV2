@@ -529,6 +529,27 @@ def _events(zones, df, atr, price, approach_atr, rel=None, dow_dir=None, vp=None
 
 
 # ── 对外入口 ─────────────────────────────────────────────────
+def tag_bb_overlap(zones, df, atr, tol_atr=0.2):
+    """区域形成时, 对应布林带是否落在区域内 (±tol_atr) → meta["bb_overlap"]"""
+    c = _arr(df, "close")
+    n = len(c)
+    if n < 20:
+        return
+    ma = pd.Series(c).rolling(20).mean().to_numpy()
+    sd = pd.Series(c).rolling(20).std().to_numpy()
+    up = ma + 2 * sd
+    lo = ma - 2 * sd
+    for z in zones:
+        i = min(max(int(z.created_at), 0), n - 1)
+        a = atr[i]
+        if not np.isfinite(a) or a <= 0:
+            continue
+        band = lo[i] if z.side == "bullish" else up[i]
+        tol = tol_atr * a
+        z.meta["bb_overlap"] = bool(
+            np.isfinite(band) and z.bottom - tol <= band <= z.top + tol)
+
+
 def analyze(df, cfg=None, tf="1h", price=None, rel=None,
             dow_dir=None, with_events=True, vp=None):
     """某周期 SMC 区域 + 当前 bar 事件
@@ -559,6 +580,7 @@ def analyze(df, cfg=None, tf="1h", price=None, rel=None,
     zz_h, zz_l, zz_c = _arr(df, "high"), _arr(df, "low"), _arr(df, "close")
     zones = [annotate(z, df, atr, max_age,
                       h=zz_h, l=zz_l, c=zz_c) for z in zones]
+    tag_bb_overlap(zones, df, atr)
     px = float(price if price is not None else df["close"].values[-1])
     a = float(atr[-1])
     for z in zones:

@@ -49,6 +49,8 @@ def from_levels(levels, tf, atr, price):
                 "age": int(getattr(lv, "age", 0)),
                 "atr": float(atr), "price": float(lv.price),
                 "label": getattr(lv, "label", kind),
+                "bb_overlap": bool((getattr(lv, "meta", {}) or {}).get(
+                    "bb_overlap", False)),
             })
         except Exception:
             continue
@@ -78,13 +80,17 @@ def from_smc(zones, tf, atr, price, levels=None):
                 break
         if dup:
             continue
+        label = z.get("label", z.get("kind", "OB"))
+        bb = bool((z.get("meta") or {}).get("bb_overlap", False))
+        if bb:
+            label = f"{label}+BB"
         out.append({
             "tf": tf, "top": top, "bottom": bottom, "side": side,
             "sources": [z.get("kind", "OB")],
             "touch": int(z.get("touch_count", 1) or 1),
             "age": int(z.get("age", 0)),
             "atr": float(atr), "price": mid,
-            "label": z.get("label", z.get("kind", "OB")),
+            "label": label, "bb_overlap": bb,
         })
     return out
 
@@ -136,6 +142,7 @@ def merge(zones, tol_atr=0.3):
             "atr": float(np.median([z["atr"] for z in g])),
             "price": float(np.median([z["price"] for z in g])),
             "label": label,
+            "bb_overlap": any(z.get("bb_overlap") for z in g),
         })
     return out
 

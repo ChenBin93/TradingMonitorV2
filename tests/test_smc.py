@@ -248,3 +248,22 @@ def test_analyze_shape_and_dedupe():
     for z in out["zones"]:
         assert z["top"] > z["bottom"]
         assert z["status"] in ("fresh", "touched", "filled", "broken", "stale")
+
+
+def test_tag_bb_overlap():
+    import numpy as np
+    import pandas as pd
+    from smc import Zone, tag_bb_overlap
+    n = 80
+    c = np.full(n, 100.0)
+    df = pd.DataFrame({"timestamp": pd.date_range("2026-01-01", periods=n, freq="h"),
+                       "open": c, "high": c, "low": c, "close": c,
+                       "volume": np.ones(n)})
+    atr = np.ones(n)
+    z1 = Zone(kind="OB", side="bearish", top=101.0, bottom=99.0,
+              created_at=70, origin_at=69)
+    z2 = Zone(kind="OB", side="bearish", top=110.0, bottom=108.0,
+              created_at=70, origin_at=69)
+    tag_bb_overlap([z1, z2], df, atr)
+    assert z1.meta.get("bb_overlap") is True
+    assert z2.meta.get("bb_overlap") is False

@@ -221,5 +221,7 @@ def merge_swing_ob(swings, ob_zones, atr, tol_atr=0.2):
             sources=["swing", "OB"],
             meta={"ob_label": hit.get("label", ""),
                   "ob_status": hit.get("status", ""),
-                  "swing_touch": s.touch}))
+                  "swing_touch": s.touch,
+                  "bb_overlap": bool((hit.get("meta") or {}).get(
+                      "bb_overlap", False))}))
     return standalone, merged
