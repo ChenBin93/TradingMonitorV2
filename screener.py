@@ -21,8 +21,6 @@ from datetime import datetime
 import pandas as pd
 
 from relative_strength import compute_rs_groups, select_universe, asset_class
-import flow as flow_mod
-import sectors as sectors_mod
 
 POOL_PATH = os.path.join("data", "universe.json")
 
@@ -214,46 +212,6 @@ def screen(okx, config):
               if classify_crypto(closes, s, spots) == "crypto"}
     if bench in closes:
         crypto[bench] = closes[bench]
-    # 板块共振 + 资金流 (阶段1: 展示; 阶段2: 极端值 veto)
-    sec_cfg = (config or {}).get("sectors") or {}
-    flw_cfg = (config or {}).get("flow") or {}
-    sec_meta, flow_meta, veto = {}, {}, {"long": set(), "short": set()}
-    if sec_cfg.get("enabled", True):
-        try:
-            sec_meta = sectors_mod.compute(
-                crypto, sectors_mod.load_map(
-                    sec_cfg.get("file", sectors_mod.DEFAULT_PATH)))
-        except Exception as e:
-            logger.warning(f"sectors: {e}")
-    if flw_cfg.get("enabled", True):
-        try:
-            flow_meta = flow_mod.collect(list(crypto))
-        except Exception as e:
-            logger.warning(f"flow: {e}")
-    max_f = float(flw_cfg.get("max_funding", 0.05))
-    max_ls = float(flw_cfg.get("max_ls", 3.0))
-    min_ls = float(flw_cfg.get("min_ls", 0.5))
-    veto_z = float(flw_cfg.get("sector_veto_z", 1.0))
-    for sym in crypto:
-        f = flow_meta.get(sym) or {}
-        sec = sec_meta.get(sym) or {}
-        fr, ls = f.get("funding"), f.get("ls")
-        if fr is not None:
-            if fr > max_f:
-                veto["long"].add(sym)
-            if fr < -max_f:
-                veto["short"].add(sym)
-        if ls is not None:
-            if ls > max_ls:
-                veto["long"].add(sym)
-            if ls < min_ls:
-                veto["short"].add(sym)
-        smom = sec.get("sector_mom")
-        if smom is not None and int(sec.get("sector_n") or 0) >= 3:
-            if smom < -veto_z:
-                veto["long"].add(sym)
-            if smom > veto_z:
-                veto["short"].add(sym)
     min_n = int(cfg.get("min_crypto", 60))
     if len(crypto) < min_n:
         raise RuntimeError(
@@ -262,19 +220,12 @@ def screen(okx, config):
     rs = compute_rs_groups(crypto, benches={"crypto": bench})
     pools = select_universe(rs, int(cfg.get("long_n", 20)),
                             int(cfg.get("short_n", 20)),
-                            exclude={bench, *extra}, veto=veto)
-    selected = set(pools["long"]) | set(pools["short"])
-    meta = {}
-    for sym in selected:
-        m = {**(sec_meta.get(sym) or {}), **(flow_meta.get(sym) or {})}
-        if m:
-            meta[sym] = m
+                            exclude={bench, *extra})
     return {
         "date": datetime.utcnow().strftime("%Y-%m-%d"),
         "long": sorted(pools["long"]),
         "short": sorted(pools["short"]),
         "scanned": len(rs),
-        "meta": meta,
         "filters": {
             "min_turnover": min_turnover,
             "min_bars_coverage": min_cov,
@@ -283,10 +234,6 @@ def screen(okx, config):
             "dropped_turnover": stats.get("dropped_turnover", 0),
             "dropped_empty": dropped_empty,
             "dropped_noncrypto": stats.get("dropped_noncrypto", 0),
-            "veto_long": len(veto["long"]),
-            "veto_short": len(veto["short"]),
-            "sectors": bool(sec_meta),
-            "flow": bool(flow_meta),
             "dropped_gap": cstats.get("gap", 0),
             "dropped_short": cstats.get("too_short", 0),
             "dropped_error": cstats.get("error", 0),

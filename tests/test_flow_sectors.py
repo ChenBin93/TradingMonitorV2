@@ -10,7 +10,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import flow as fl  # noqa: E402
 import sectors  # noqa: E402
-from relative_strength import select_universe  # noqa: E402
 
 
 def _series(seed=0, drift=0.001, n=200):
@@ -86,20 +85,3 @@ def test_flow_tag():
     assert fl.flow_tag(-5, 5) == "资~"
     assert fl.flow_tag(None, 5) == ""
 
-
-def test_select_universe_veto_sides():
-    rs_map = {
-        "X/USDT:USDT": {"mom_pct": 90, "asym_pct": 90},
-        "Y/USDT:USDT": {"mom_pct": 80, "asym_pct": 80},
-        "Z/USDT:USDT": {"mom_pct": 20, "asym_pct": 20},
-    }
-    pools = select_universe(rs_map, 1, 1)
-    assert pools["long"] == {"X/USDT:USDT"}
-    assert pools["short"] == {"Z/USDT:USDT"}
-
-    pools = select_universe(rs_map, 1, 1, veto={"short": {"Z/USDT:USDT"}})
-    assert pools["short"] == {"Y/USDT:USDT"}
-    assert pools["long"] == {"X/USDT:USDT"}
-
-    pools = select_universe(rs_map, 1, 1, veto={"long": {"X/USDT:USDT"}})
-    assert pools["long"] == {"Y/USDT:USDT"}
