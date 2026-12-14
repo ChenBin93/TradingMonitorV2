@@ -1,0 +1,26 @@
+# C83 pivot+确认根 output
+# generated 2026-12-14T03:54:47Z
+
+# C83 pivot+确认根 FULL | n=30568
+  P(后续win)=0.318 | P(leg>=2.5ATR)=0.410 | leg中位=2.21ATR
+  net3>=1ATR           n=18523 P(win)=0.322
+  net3<0.3ATR          n= 4272 P(win)=0.302
+  body3>=1.5ATR        n= 2646 P(win)=0.310
+  body3<0.5            n=19816 P(win)=0.318
+  3根全顺势                n= 4242 P(win)=0.302
+  <=1根顺势               n=13243 P(win)=0.315
+  收盘确认(破pivot)         n= 9614 P(win)=0.313
+  未确认                  n=20954 P(win)=0.320
+  确认+net3>=1           n= 9177 P(win)=0.314
+  量比>=1.5              n= 4370 P(win)=0.311
+  量比<1.0               n=20383 P(win)=0.319
+  吞没                   n= 5349 P(win)=0.321
+  BBW<=30              n= 9632 P(win)=0.329
+  BBW>70               n= 9883 P(win)=0.302
+
+与波段大小 (leg>=2.5ATR):
+  net3>=1ATR           n=18523 P(win)=0.610
+  body3>=1.5ATR        n= 2646 P(win)=0.966
+  3根全顺势                n= 4242 P(win)=0.717
+  收盘确认                 n= 9614 P(win)=0.669
+  BBW<=30              n= 9632 P(win)=0.387
