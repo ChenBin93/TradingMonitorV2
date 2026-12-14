@@ -149,3 +149,23 @@ def test_score_bad_rr_capped_b():
     assert out["grade"] == "B"
     out2 = sm.score(_bg(), _mstate(rr=0.3))
     assert out2["grade"] == "C"
+
+
+def test_from_smc_fib_overlap_tag():
+    zones = [{"kind": "OB", "side": "bullish", "top": 110.0,
+              "bottom": 108.0, "status": "fresh", "touch_count": 1,
+              "age": 2, "label": "OB",
+              "meta": {"fib_overlap": True}}]
+    out = sm.from_smc(zones, "1H", 1.0, 109.0)
+    assert len(out) == 1
+    assert out[0]["fib_overlap"] is True
+    assert out[0]["label"].endswith("+FIB")
+
+
+def test_merge_keeps_fib_overlap():
+    a = z("resistance", 100, 102, ["OB"])
+    b = z("resistance", 101, 103, ["swing"])
+    a["fib_overlap"] = True
+    b["fib_overlap"] = False
+    merged = sm.merge([a, b])
+    assert merged[0]["fib_overlap"] is True

@@ -114,7 +114,7 @@ def _prune(items, atr, price, max_n, max_atr):
 def _draw_row(axL, axR, df, tf, atr, n_bars=48,
               levels=None, zones=None, context_levels=None,
               context_zones=None, events=None, vol_mult=2.0,
-              ref_price=None, max_levels=3, trade=None):
+              ref_price=None, max_levels=3, trade=None, fib=None):
     d0 = df.copy()
     if "timestamp" in d0.columns:
         d0 = d0.set_index("timestamp")
@@ -228,6 +228,36 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
     labels = [t for t in labels
               if atr <= 0 or abs(t[0] - price) > 0.15 * atr]
     _place_labels(axL, labels, lo, hi)
+
+    # 斐波那契 0.5-0.7 回调带 (SMC 入场参考): 只在价格附近时画, 避免噪音
+    if fib:
+        try:
+            blo, bhi = (float(x) for x in (fib.get("band") or [])[:2])
+        except (TypeError, ValueError):
+            blo = bhi = None
+        if blo is not None and bhi is not None:
+            mid_fb = 0.5 * (blo + bhi)
+            near_fb = (blo <= price <= bhi) or (
+                atr > 0 and abs(mid_fb - price) <= 4 * atr)
+            if near_fb:
+                # 钢蓝色与绿/红区域区分开; 画上下边界让带子可辨认
+                axR.axhspan(blo, bhi, facecolor="#6f8fae", alpha=0.16,
+                            zorder=0.5)
+                for y in (blo, bhi):
+                    axR.axhline(y, color="#8fb3d9", linewidth=0.6,
+                                linestyle="--", alpha=0.6, zorder=1.3)
+                lv618 = (fib.get("levels") or {}).get("0.618")
+                if lv618 is not None:
+                    axR.axhline(float(lv618), color="#a9c4e0", linewidth=0.8,
+                                linestyle="-.", alpha=0.75, zorder=1.4)
+                tag = "斐0.5-0.7" + ("·现价" if fib.get("in_band") else "")
+                axR.text(0.012, mid_fb, tag,
+                         transform=axR.get_yaxis_transform(),
+                         color="#c2d6ea", fontsize=6.2, va="center",
+                         ha="left", alpha=0.95, zorder=7,
+                         bbox=dict(boxstyle="round,pad=0.12",
+                                   facecolor=C_BG, edgecolor="#3d4a5e",
+                                   linewidth=0.4, alpha=0.85))
 
     axL.axhline(price, color="#ffffff", linewidth=1.0, alpha=0.8, zorder=6)
     axL.text(0.985, price, f"● 现价 {_px(price)}", color="#ffffff",
@@ -475,7 +505,7 @@ def make_ladder_chart(df, symbol, tf, atr, out_path, n_bars=48,
                       levels=None, zones=None, context_levels=None,
                       context_zones=None, events=None,
                       header="", footer="", vol_mult=2.0,
-                      ref_price=None):
+                      ref_price=None, fib=None):
     _setup_font()
     fig = plt.figure(figsize=(11.0, 5.8), facecolor=C_BG)
     gs = fig.add_gridspec(1, 2, width_ratios=[1.1, 2.2], wspace=0.02,
@@ -484,7 +514,7 @@ def make_ladder_chart(df, symbol, tf, atr, out_path, n_bars=48,
     axR = fig.add_subplot(gs[1], sharey=axL)
     _draw_row(axL, axR, df, tf, atr, n_bars, levels, zones,
               context_levels, context_zones, events, vol_mult,
-              ref_price=ref_price)
+              ref_price=ref_price, fib=fib)
     axR.set_ylabel(tf.upper(), color=C_TEXT, fontsize=8)
     if header:
         fig.text(0.01, 0.965, header, color=C_TEXT, fontsize=10,
@@ -525,7 +555,7 @@ def make_ladder_panel(panels, symbol, out_path, header="", footer="",
                   p.get("context_levels"), p.get("context_zones"),
                   p.get("events"), vol_mult, ref_price=ref_price,
                   max_levels=p.get("max_levels", 3),
-                  trade=p.get("trade"))
+                  trade=p.get("trade"), fib=p.get("fib"))
         axR.set_ylabel(p.get("tf", "").upper(), color=C_TEXT, fontsize=8)
     if header:
         fig.text(0.01, 0.985, header, color=C_TEXT, fontsize=10,

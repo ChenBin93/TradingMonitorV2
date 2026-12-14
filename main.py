@@ -28,6 +28,7 @@ from smc import analyze as smc_analyze
 from level_model import (swing_levels, reaction_zones, time_levels,
                          merge_swing_ob)
 from bias_model import background as compute_background
+import fib as fib_mod
 from setup_model import (from_levels as setup_levels,
                          from_smc as setup_smc,
                          select as select_setup,
@@ -1006,9 +1007,15 @@ def _send_warning_chart(cache: KlineCache, sym: str,
         # 关键位标注: 本周期位 + 最近大周期位 (虚线)
         # ── SMC 区域坐标 (绝对 bar 索引 → 面板尾部 x 坐标) ──
         zones_chart = {}
+        fib_chart = {}
         try:
             from smc import analyze as _smc_analyze
             smc_cfg = (config or {}).get("smc", {})
+            _fib_cfg = (config or {}).get("fib", {}) or {}
+            _fib_on = bool(_fib_cfg.get("enabled", True))
+            _fib_k = int(_fib_cfg.get("k", 2))
+            _fib_min = float(_fib_cfg.get("min_leg_atr", 1.5))
+            _fib_tol = float(_fib_cfg.get("tol_atr", 0.2))
             n_show = 48
             for ztf, zdf in (("1d", df1d_raw), ("4h", df4_raw),
                              ("1h", d), ("15m", df15_raw)):
@@ -1024,6 +1031,12 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                 _tag_zone_confluence(
                     zout, zdf, _atr_series(zdf), _tl,
                     (config or {}).get("volume_profile", {}))
+                if _fib_on:
+                    _fb = fib_mod.active_leg(zdf, _atr_series(zdf),
+                                             k=_fib_k, min_leg_atr=_fib_min)
+                    if _fb:
+                        fib_chart[ztf] = _fb
+                    fib_mod.tag_zones(zout, _fb, _atr_series(zdf), _fib_tol)
                 off = max(0, len(zdf) - n_show)
                 lo = float(zdf["low"].tail(n_show).min())
                 hi = float(zdf["high"].tail(n_show).max())
@@ -1112,6 +1125,8 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                         zz["label"] = f"{zz.get('label', '')}+HVN"
                     if meta.get("time_overlap"):
                         zz["label"] = f"{zz.get('label', '')}+前日"
+                    if meta.get("fib_overlap"):
+                        zz["label"] = f"{zz.get('label', '')}+FIB"
                     out.append(zz)
                     if len(out) >= n:
                         break
@@ -1149,6 +1164,7 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                     "context_levels": _lvl(levels_1d_chart, "日线"),
                     "context_zones": _zns(zones_chart.get("1d"), "日线", 1),
                     "events": _collect_events(smc_item.get("4h"), "4H"),
+                    "fib": fib_chart.get("4h"),
                 })
             if d is not None and len(d) >= 20:
                 panels.append({
@@ -1158,6 +1174,7 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                     "context_levels": _lvl(levels_4h_chart, "4H"),
                     "context_zones": _zns(zones_chart.get("4h"), "4H", 1),
                     "events": _collect_events(smc_item.get("1h"), "1H"),
+                    "fib": fib_chart.get("1h"),
                 })
             if df15_raw is not None and len(df15_raw) >= 20:
                 # 15M 是执行面板: 只画 setup 主/备选区域 + 本周期结构位,
@@ -1174,6 +1191,7 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                     "context_zones": [],
                     "max_levels": 2,
                     "events": _collect_events(smc_item.get("15m"), "15M"),
+                    "fib": fib_chart.get("15m"),
                 })
             dow_item = (item or {}).get("dow") or {}
             seg = {"up": "↑", "down": "↓"}.get(dow_item.get("seg_dir"), "—")
@@ -1979,6 +1997,11 @@ def do_scan(
         "timeframes", ["1h", "4h"]))
     vp_cfg = config.get("volume_profile", {}) or {}
     vp_on = bool(vp_cfg.get("enabled", True))
+    fib_cfg = config.get("fib", {}) or {}
+    fib_on = bool(fib_cfg.get("enabled", True))
+    fib_k = int(fib_cfg.get("k", 2))
+    fib_min = float(fib_cfg.get("min_leg_atr", 1.5))
+    fib_tol = float(fib_cfg.get("tol_atr", 0.2))
     vp_tfs = set(vp_cfg.get("timeframes", ["1h", "4h", "日线"]))
 
     # 标的层质量: 双基准相对强弱 (每轮一次)
@@ -2077,6 +2100,16 @@ def do_scan(
                             tfs[tf]["smc"] = si
                     except Exception as e:
                         logger.debug(f"smc {sym} {tf}: {e}")
+                # 斐波回调带: 在合并结构位之前打标签, 让 swing+OB 也带上
+                if fib_on:
+                    try:
+                        tfs[tf]["fib"] = fib_mod.active_leg(
+                            df, atr, k=fib_k, min_leg_atr=fib_min)
+                        fib_mod.tag_zones(
+                            (tfs[tf].get("smc") or {}).get("zones"),
+                            tfs[tf]["fib"], atr, fib_tol)
+                    except Exception as e:
+                        logger.debug(f"fib {sym} {tf}: {e}")
                 # SMC 完成后: 结构位与活跃 OB 合并, 再生成最终 touches/breaks
                 ob = ((tfs[tf].get("smc") or {}).get("zones") or [])
                 standalone, merged = merge_swing_ob(sw, ob, atr)
@@ -2209,14 +2242,23 @@ def do_scan(
                             except Exception:
                                 smc15 = {}
                         ob15 = smc15.get("zones") or []
+                        if daily is not None:
+                            tl15 = time_levels(daily, p15, atr15)
+                        _tag_zone_confluence(ob15, d15, atr15, tl15, vp_cfg)
+                        if fib_on:
+                            try:
+                                fib15 = fib_mod.active_leg(
+                                    d15, atr15, k=fib_k,
+                                    min_leg_atr=fib_min)
+                                fib_mod.tag_zones(ob15, fib15, atr15,
+                                                  fib_tol)
+                            except Exception as e:
+                                logger.debug(f"fib {sym} 15m: {e}")
                         stand15, merged15 = merge_swing_ob(sw15, ob15, atr15)
                         lv15 = stand15 + merged15 + rz15
                         zones += setup_levels(lv15, "15M", float(atr15[-1]), p15)
                         zones += setup_smc(ob15, "15M", float(atr15[-1]), p15,
                                            levels=lv15)
-                        if daily is not None:
-                            tl15 = time_levels(daily, p15, atr15)
-                        _tag_zone_confluence(ob15, d15, atr15, tl15, vp_cfg)
                     setup = select_setup(zones, tl1 + tl15,
                                          bg["bias"], price1, max_dist=4.0)
                     pools = {
@@ -2404,6 +2446,8 @@ def do_scan(
                                 if info.get("smc")},
                         "vp": {tf: info["vp"] for tf, info in tfs.items()
                                if info.get("vp")},
+                        "fib": {tf: info["fib"] for tf, info in tfs.items()
+                                if info.get("fib")},
                         "background": bg,
                         "setup": setup,
                         "rs": _rs_with_dir(rs_map.get(sym), bg),
@@ -3391,6 +3435,8 @@ async def async_main():
                         vt_s += " · 叠HVN"
                     if m.get("time_overlap"):
                         vt_s += " · 叠前日"
+                    if m.get("fib_overlap"):
+                        vt_s += " · 叠斐波"
                     eta = _eta_bars(m)
                     eh = _eta_hours(m)
                     eta_s = (f" · 约{eta}根({m.get('eta_tf') or m.get('tf', '')})"

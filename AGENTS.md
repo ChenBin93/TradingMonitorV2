@@ -28,6 +28,7 @@ live_trader（`--mode paper` 默认；`okx` 模式会真实下单）：
 - 研究级脚本门禁：`python3 research/check_study.py research/studies/<script>.py`
 - live_trader：`python3 -m pytest live_trader/tests/test_rules_signal.py -q`；其余是脚本：`python3 live_trader/tests/test_replay_e2e.py` / `python3 live_trader/tests/test_bb60_alignment.py` / `python3 live_trader/tests/test_bbml_signal_alignment.py`（后两者需 `data/backtest.db`，bbml 对拍还需本地 `bb_ml_reversion/`）
 - 监控 SMC：`python3 -m pytest tests/test_smc.py -q`（FVG/OB 因果检测、状态、事件去重）
+- 斐波回调：`python3 -m pytest tests/test_fib.py -q`（pivot/0.5-0.7 带/区域重合）
 - 监控量分布：`python3 -m pytest tests/test_volume_profile.py -q`（HVN/LVN/POC/VAH-VAL、窗口因果、事件）
 - 关键位模型：`python3 -m pytest tests/test_level_model.py -q`（swing/reaction/time、结构+OB 合并）
 - 背景层：`python3 -m pytest tests/test_bias_model.py -q`（1H 结构趋势、区域状态、bias/decision）
@@ -37,6 +38,7 @@ live_trader（`--mode paper` 默认；`okx` 模式会真实下单）：
 - 每 5 分钟对齐已收盘 5m bar：`indicators.compute` → `relative_strength` → `signals` → `main.py _enrich_alert`（富化）→ `market_state.scene_of` → `chart.py` 出图 → 飞书。
 - 实际主循环走 `do_scan`：`key_levels` 关键位 + `early_warning.compose`（L1/L2/L3）+ `market_structure` 道氏状态 → 文本/图表；`signals.py` 的 `SIGNALS` 当前不在主循环内。
 - SMC 订单区域（FVG/OB）：`smc.py`（因果检测 + 触碰/拒绝/穿透状态）→ `do_scan` 追加预警 → `chart.py` 区域矩形。定义与配置见 `docs/SMC_MONITORING.md`，开关在 `config.yaml` 的 `smc` 段。描述性监控，不作方向/edge 结论。
+- 斐波那契回调（`fib.py`）：取最近一段已确认波段（pivot 右 k 根确认），算 0.382/0.5/0.618/0.7 回调位与 0.5–0.7 回调带；区域与回调带重合时，图上打 `+FIB`、推送加 `叠斐波`，图表画灰色回调带（只在价格 4 ATR 内）。只描述、不进评分。开关 `config.yaml` 的 `fib` 段。
 - 成交量分布（HVN/LVN/POC/VAH-VAL）：`volume_profile.py`（向量化，尾部 lookback，窗口因果）→ `do_scan` 追加行为预警 → `chart.py` 叠加；SMC 区域与 HVN/LVN 重叠时打 `叠HVN`/`LVN` 标签。见 `docs/VOLUME_PROFILE_MONITORING.md`，开关在 `config.yaml` 的 `volume_profile` 段。**不是逐笔订单流**。**2026-12-10 起默认关闭**（`enabled: false`）：量分布只作入场参考，不做持续监控；代码/测试保留可恢复。
 - 图表布局（2026-12-11）：默认 `chart.style: ladder` — 一图三行（4H/1H/15M），每行左“价格大纲”+右 K 线，行内共用价格轴，共用一个顶部状态栏/底部事件栏；每行最多 3 条事件；不画成交量，放量 K 线用黄点标（≥2x）。`chart.style: classic` 回退旧四面板图。基础预警 `alerts.timeframes: ["1h","4h"]`、SMC `alert_timeframes: ["1h","4h"]`，日线只作背景不单独报警。
 - 图表降噪（`chart_ladder.py`）：每行关键位按离现价距离裁剪（本周期 ≤3 个/3ATR，大周期上下文 ≤2 个/2.5ATR）；非 setup 区域只留 2 ATR 内最近 2 个；区域名写在色带内，不占左栏；15M 行只画 setup 主/备区域 + 本周期位，不叠加 1H/日线；远处 setup 区域不拉大纵轴（K 线至少占面板 50%），改在角落提示。

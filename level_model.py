@@ -227,5 +227,7 @@ def merge_swing_ob(swings, ob_zones, atr, tol_atr=0.2):
                   "hvn_overlap": bool((hit.get("meta") or {}).get(
                       "hvn_overlap", False)),
                   "time_overlap": bool((hit.get("meta") or {}).get(
-                      "time_overlap", False))}))
+                      "time_overlap", False)),
+                  "fib_overlap": bool((hit.get("meta") or {}).get(
+                      "fib_overlap", False))}))
     return standalone, merged

@@ -140,6 +140,14 @@ smc:
     origin_mode: leg_extreme         # last_opposite=最后反向K; leg_extreme=腿起点(最近swing low/high)反向K
     max_zones: 40
 
+# 斐波那契回调 — 最近一段已确认波段的 0.5-0.7 回调带
+# (与 OB/FVG 重合时打 +FIB / 叠斐波 标签; 只展示, 不进评分)
+fib:
+  enabled: true
+  k: 2                # pivot 确认左右根数
+  min_leg_atr: 1.5    # 波段长度下限 (ATR); 太短的波段不计算
+  tol_atr: 0.2        # 区域与回调带的重合容差
+
 # 成交量分布 (HVN/LVN/POC) — 价格上的成交量聚集/真空
 # 2026-12-10 关闭: 订单流研究结论 — 量分布更适合入场时参考, 不适合持续监控
 volume_profile:
