@@ -86,6 +86,15 @@ def fetch_activity(okx, symbols, limit=300, workers=6):
     return out
 
 
+def filter_active(okx, symbols, max_empty, workers=6):
+    """剔除 5m 空心 bar 占比 > max_empty 的标的 → (keep, dropped)"""
+    if max_empty <= 0:
+        return list(symbols), 0
+    act = fetch_activity(okx, symbols, 300, workers)
+    keep = [s for s in symbols if act.get(s, 0.0) <= max_empty]
+    return keep, len(symbols) - len(keep)
+
+
 def _coverage(idx):
     """时间戳覆盖率 = 实际根数 / 按中位间隔应有的根数"""
     if len(idx) < 2:
@@ -185,12 +194,9 @@ def screen(okx, config):
     syms = all_candidates(okx, n, min_turnover, stats)
     extra = set(cfg.get("exclude") or [])
     syms = [s for s in syms if s not in extra]
-    dropped_empty = 0
-    if max_empty > 0:                       # 5m 空心 bar 过多 → 剔除
-        act = fetch_activity(okx, syms, int(cfg.get("workers", 6)))
-        keep = [s for s in syms if act.get(s, 0.0) <= max_empty]
-        dropped_empty = len(syms) - len(keep)
-        syms = keep
+    # 5m 空心 bar 过多 → 剔除
+    syms, dropped_empty = filter_active(
+        okx, syms, max_empty, int(cfg.get("workers", 6)))
     for ref in REF_SYMBOLS.values():
         if ref not in syms and ref != bench:
             syms.append(ref)

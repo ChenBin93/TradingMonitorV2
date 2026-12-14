@@ -107,3 +107,23 @@ def test_fetch_activity_empty_ratio():
                                               "THIN/USDT:USDT"], 300, 1)
     assert act["THICK/USDT:USDT"] == 0.0
     assert abs(act["THIN/USDT:USDT"] - 0.5) < 1e-9
+
+
+def test_filter_active_drops_empty_bars():
+    class FakeOKX:
+        def fetch_ohlcv(self, sym, tf, limit):
+            thin = sym.startswith("THIN")
+            out = []
+            for i in range(200):
+                flat = thin and i % 2 == 0
+                out.append(dict(
+                    timestamp=pd.Timestamp("2026-01-01") + pd.Timedelta(minutes=5 * i),
+                    open=1.0, high=1.0 if flat else 2.0, low=1.0,
+                    close=1.0, volume=0.0 if flat else 5.0))
+            return out
+
+    keep, dropped = screener.filter_active(
+        FakeOKX(), ["OKA/USDT:USDT", "OKB/USDT:USDT", "THIN/USDT:USDT"],
+        0.05, 1)
+    assert keep == ["OKA/USDT:USDT", "OKB/USDT:USDT"]
+    assert dropped == 1

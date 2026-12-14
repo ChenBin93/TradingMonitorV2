@@ -3150,6 +3150,7 @@ async def async_main():
                 _flt = pool.get("filters") or {}
                 _ft = (f" · 门槛≥{_flt['min_turnover'] / 1e6:.0f}M"
                        f" 剔除 {_flt.get('dropped_turnover', 0)} 低流动"
+                       f"/{_flt.get('dropped_empty', 0)} 空心"
                        f"/{_flt.get('dropped_gap', 0)} 缺口"
                        if _flt.get("min_turnover") else "")
                 logger.info(f"Universe pool {pool.get('date')}: "
