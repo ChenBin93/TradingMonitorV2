@@ -223,5 +223,9 @@ def merge_swing_ob(swings, ob_zones, atr, tol_atr=0.2):
                   "ob_status": hit.get("status", ""),
                   "swing_touch": s.touch,
                   "bb_overlap": bool((hit.get("meta") or {}).get(
-                      "bb_overlap", False))}))
+                      "bb_overlap", False)),
+                  "hvn_overlap": bool((hit.get("meta") or {}).get(
+                      "hvn_overlap", False)),
+                  "time_overlap": bool((hit.get("meta") or {}).get(
+                      "time_overlap", False))}))
     return standalone, merged

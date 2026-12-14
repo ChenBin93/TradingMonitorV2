@@ -1017,6 +1017,13 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                 zout = _smc_analyze(zdf, cfg=smc_cfg, tf=ztf,
                                     price=float(zdf["close"].iloc[-1]),
                                     with_events=False)["zones"]
+                _tl_map = {"1h": levels, "4h": levels_4h_chart,
+                           "15m": levels_15m_chart, "1d": levels_1d_chart}
+                _tl = [lv for lv in (_tl_map.get(ztf) or [])
+                       if lv.get("kind") == "time"]
+                _tag_zone_confluence(
+                    zout, zdf, _atr_series(zdf), _tl,
+                    (config or {}).get("volume_profile", {}))
                 off = max(0, len(zdf) - n_show)
                 lo = float(zdf["low"].tail(n_show).min())
                 hi = float(zdf["high"].tail(n_show).max())
@@ -1098,8 +1105,13 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                         continue
                     seen.add(key)
                     zz = {**z, "tf": label}
-                    if (z.get("meta") or {}).get("bb_overlap"):
+                    meta = z.get("meta") or {}
+                    if meta.get("bb_overlap"):
                         zz["label"] = f"{zz.get('label', '')}+BB"
+                    if meta.get("hvn_overlap"):
+                        zz["label"] = f"{zz.get('label', '')}+HVN"
+                    if meta.get("time_overlap"):
+                        zz["label"] = f"{zz.get('label', '')}+前日"
                     out.append(zz)
                     if len(out) >= n:
                         break
@@ -1879,6 +1891,45 @@ def _tag_zone_swing(zones, levels, atr, tol_atr=0.2):
                 break
 
 
+def _price_of(x):
+    try:
+        return float(x["price"]) if isinstance(x, dict) else float(x.price)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _tag_zone_confluence(zones, df, atr, time_levels=None, vp_cfg=None):
+    """区域叠加标签: HVN 覆盖 / 前日高低覆盖 (仅展示)"""
+    if not zones or df is None or len(df) < 30 or atr is None or not len(atr):
+        return
+    prof = None
+    try:
+        prof = compute_volume_profile(
+            df, lookback=int((vp_cfg or {}).get("lookback", 200)),
+            n_bins=int((vp_cfg or {}).get("bins", 40)))
+    except Exception:
+        prof = None
+    hvns = (prof or {}).get("hvns") or []
+    tls = [p for p in (_price_of(x) for x in (time_levels or []))
+           if p is not None]
+    for z in zones:
+        try:
+            i = min(max(int(z.get("created_at", len(atr) - 1)), 0),
+                    len(atr) - 1)
+            a = float(atr[i])
+            bottom, top = float(z["bottom"]), float(z["top"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not np.isfinite(a) or a <= 0:
+            continue
+        tol = 0.2 * a
+        meta = z.setdefault("meta", {})
+        meta["hvn_overlap"] = any(
+            bottom - tol <= float(h["price"]) <= top + tol for h in hvns)
+        meta["time_overlap"] = any(bottom - tol <= p <= top + tol
+                                   for p in tls)
+
+
 def _zones_from_tfs(info):
     """把某周期的 levels + 活跃 SMC 转成 HTF 区域列表 (时间位不参与)"""
     if not info:
@@ -2099,6 +2150,16 @@ def do_scan(
                     pass
             if not tfs:
                 continue
+            # 区域叠加标签: HVN / 前日高低
+            for _tf, _dfx in (("1h", df_1h), ("4h", df_4h), ("日线", daily)):
+                _info = tfs.get(_tf) or {}
+                if not _info or _dfx is None or len(_dfx) < 30:
+                    continue
+                _tl = [lv for lv in (_info.get("levels") or [])
+                       if getattr(lv, "kind", "") == "time"]
+                _tag_zone_confluence(
+                    (_info.get("smc") or {}).get("zones"), _dfx,
+                    _atr_series(_dfx), _tl, vp_cfg)
             # ── 背景层: 1H 主导 + 4H/1D 区域切换 ──
             bg = {}
             try:
@@ -2155,6 +2216,7 @@ def do_scan(
                                            levels=lv15)
                         if daily is not None:
                             tl15 = time_levels(daily, p15, atr15)
+                        _tag_zone_confluence(ob15, d15, atr15, tl15, vp_cfg)
                     setup = select_setup(zones, tl1 + tl15,
                                          bg["bias"], price1, max_dist=4.0)
                     pools = {
@@ -3319,6 +3381,10 @@ async def async_main():
                     vt_s = f" · {vt}" if vt else ""
                     if m.get("bb_overlap"):
                         vt_s += " · 叠BB"
+                    if m.get("hvn_overlap"):
+                        vt_s += " · 叠HVN"
+                    if m.get("time_overlap"):
+                        vt_s += " · 叠前日"
                     eta = _eta_bars(m)
                     eh = _eta_hours(m)
                     eta_s = (f" · 约{eta}根({m.get('eta_tf') or m.get('tf', '')})"

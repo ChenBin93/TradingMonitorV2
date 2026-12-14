@@ -51,6 +51,10 @@ def from_levels(levels, tf, atr, price):
                 "label": getattr(lv, "label", kind),
                 "bb_overlap": bool((getattr(lv, "meta", {}) or {}).get(
                     "bb_overlap", False)),
+                "hvn_overlap": bool((getattr(lv, "meta", {}) or {}).get(
+                    "hvn_overlap", False)),
+                "time_overlap": bool((getattr(lv, "meta", {}) or {}).get(
+                    "time_overlap", False)),
             })
         except Exception:
             continue
@@ -81,9 +85,16 @@ def from_smc(zones, tf, atr, price, levels=None):
         if dup:
             continue
         label = z.get("label", z.get("kind", "OB"))
-        bb = bool((z.get("meta") or {}).get("bb_overlap", False))
+        meta = z.get("meta") or {}
+        bb = bool(meta.get("bb_overlap", False))
+        hvn = bool(meta.get("hvn_overlap", False))
+        tl = bool(meta.get("time_overlap", False))
         if bb:
             label = f"{label}+BB"
+        if hvn:
+            label = f"{label}+HVN"
+        if tl:
+            label = f"{label}+前日"
         out.append({
             "tf": tf, "top": top, "bottom": bottom, "side": side,
             "sources": [z.get("kind", "OB")],
@@ -91,6 +102,7 @@ def from_smc(zones, tf, atr, price, levels=None):
             "age": int(z.get("age", 0)),
             "atr": float(atr), "price": mid,
             "label": label, "bb_overlap": bb,
+            "hvn_overlap": hvn, "time_overlap": tl,
         })
     return out
 
@@ -143,6 +155,8 @@ def merge(zones, tol_atr=0.3):
             "price": float(np.median([z["price"] for z in g])),
             "label": label,
             "bb_overlap": any(z.get("bb_overlap") for z in g),
+            "hvn_overlap": any(z.get("hvn_overlap") for z in g),
+            "time_overlap": any(z.get("time_overlap") for z in g),
         })
     return out
 
