@@ -24,6 +24,12 @@ def test_profile_overlay():
     assert cfg["alerts"]["holding_budget_hours"] == 2
 
 
+def test_context_events_only_for_1h():
+    assert main._keeps_context_events({"name": "1H"}) is True
+    assert main._keeps_context_events({"name": "15M"}) is False
+    assert main._keeps_context_events(None) is True
+
+
 def test_attach_refine():
     zone = {"side": "support", "top": 110.0, "bottom": 100.0}
     ob15 = [

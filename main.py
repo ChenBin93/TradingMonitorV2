@@ -2063,6 +2063,11 @@ def _df15_of(cache, sym):
     return agg.reset_index()
 
 
+def _keeps_context_events(profile) -> bool:
+    """15M 系统只推 15M setup, 不推 1H/4H/日线的通用事件"""
+    return str((profile or {}).get("name", "")).upper() != "15M"
+
+
 def _attach_refine(zone, ob15, tf="15M"):
     """区域内同向的更小周期 OB/FVG → zone["refine"] (只用于执行细化)"""
     if not zone or not ob15:
@@ -2437,12 +2442,14 @@ def do_scan(
             except Exception as e:
                 logger.debug(f"pa {sym}: {e}")
             # 日线只作为 4H 叠加背景, 不单独产生基础预警
-            warn_tfs = {tf: info for tf, info in tfs.items()
-                        if tf in base_alert_tfs}
+            warn_tfs = ({tf: info for tf, info in tfs.items()
+                         if tf in base_alert_tfs}
+                        if _keeps_context_events(profile) else {})
             warns = compose_warns(sym, warn_tfs)
             # SMC (FVG/OB) 区域事件 — 只描述价格行为, 不预测方向
             smc_warns = []
-            for tf, info in tfs.items():
+            for tf, info in (tfs.items()
+                             if _keeps_context_events(profile) else ()):
                 si = info.get("smc")
                 if not si:
                     continue
@@ -2465,7 +2472,8 @@ def do_scan(
                 warns = (warns or []) + smc_warns
             # Volume Profile (HVN/LVN/POC) 行为事件
             vp_warns = []
-            for tf, info in tfs.items():
+            for tf, info in (tfs.items()
+                             if _keeps_context_events(profile) else ()):
                 vpt = info.get("vp")
                 if not vpt:
                     continue
