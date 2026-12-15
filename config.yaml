@@ -1,3 +1,9 @@
+# 监控 profile: 1H 主周期 (区域用 1H, 15M 只做细化/执行)
+profile:
+  name: "1H"
+  zone_tf: "1h"
+  chart_dir: "/tmp/charts"
+
 timeframes:
 - 5m
 - 1h

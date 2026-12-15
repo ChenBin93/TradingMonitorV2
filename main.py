@@ -141,7 +141,7 @@ _RS_UNIVERSE: dict = {"date": None, "long": set(), "short": set()}
 _LAST_DIGEST_TS = 0.0
 
 
-def _send_watch_digest(feishu, config, now_ts):
+def _send_watch_digest(feishu, config, now_ts, tag=""):
     """等待区 (armed) 每小时摘要: 只写方向/区域/距离, 不带图"""
     global _LAST_DIGEST_TS
     sf = (config.get("alerts") or {}).get("setup_filter") or {}
@@ -166,7 +166,7 @@ def _send_watch_digest(feishu, config, now_ts):
         _LAST_DIGEST_TS = now_ts
         return
     rows.sort(key=lambda r: r[0])
-    lines = ["⏳ 等待区 (每小时摘要)"]
+    lines = [f"⏳ {tag}等待区 (每小时摘要)"]
     for dist, snap, m in rows[:5]:
         side = "空" if snap["bias"] == "short" else "多"
         rs = snap.get("rs") or {}
@@ -209,9 +209,21 @@ def _symbol_category(symbol: str) -> str:
     return "crypto"
 
 
-def load_config(path: str = "config.yaml") -> dict:
+def _deep_merge(base: dict, over: dict) -> dict:
+    for k, v in (over or {}).items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            _deep_merge(base[k], v)
+        else:
+            base[k] = v
+    return base
+
+
+def load_config(path: str = "config.yaml", overlay: str | None = None) -> dict:
     with open(path) as f:
         cfg = yaml.safe_load(f)
+    if overlay and os.path.exists(overlay):
+        with open(overlay) as f:
+            _deep_merge(cfg, yaml.safe_load(f) or {})
     try:
         with open("secrets.yaml") as f:
             secrets = yaml.safe_load(f)
@@ -727,7 +739,7 @@ def get_symbols(okx: OKXClient, config: dict) -> list[str]:
 
 def _send_warning_chart(cache: KlineCache, sym: str,
                         item: dict | None = None, tf: str = "1h",
-                        config: dict | None = None):
+                        config: dict | None = None, tag: str = ""):
     """为预警标的生成 K线图 → 返回 (sym, path); 失败返回 None (静默)
 
     图表内容: 顶部信息栏 (4H方向/日线一致性/统计状态/关键位距离/开仓比例)
@@ -1137,6 +1149,19 @@ def _send_warning_chart(cache: KlineCache, sym: str,
             main_z = st.get("main")
             alt_z = st.get("alternate")
 
+            def _refine_zns(z, tag):
+                r = (z or {}).get("refine")
+                if not r:
+                    return []
+                return [{
+                    "top": float(r["top"]), "bottom": float(r["bottom"]),
+                    "side": ("bullish" if z.get("side") == "support"
+                             else "bearish"),
+                    "label": f"{tag}细化{r.get('kind', 'OB')}",
+                    "kind": r.get("kind", "OB"),
+                    "status": "", "tf": "15M", "created_at": 0,
+                }]
+
             def _setup_zns(z, tag):
                 """setup 主/备选区域 -> 图表区域 (贯穿可见窗口)"""
                 if not z:
@@ -1177,6 +1202,8 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                 lv15 = [x for x in _lvl(levels_15m_chart, "15M")
                         if x.get("kind") != "time"]
                 zones15 = (_setup_zns(main_z, "主") + _setup_zns(alt_z, "备")
+                           + _refine_zns(main_z, "主")
+                           + _refine_zns(alt_z, "备")
                            or _zns(zones_chart.get("15m"), "15M"))
                 panels.append({
                     "tf": "15M", "df": df15_raw, "atr": atr15,
@@ -1248,7 +1275,7 @@ def _send_warning_chart(cache: KlineCache, sym: str,
             trend_s = (f"1D{_TREND_CN.get(bd, bd)} "
                        f"4H{_TREND_CN.get(b4, b4)} "
                        f"1H{_TREND_CN.get(b1, b1)}")
-            header = (f"{short} {_px(hdr_price)} · {side_cn}"
+            header = (f"{tag}{short} {_px(hdr_price)} · {side_cn}"
                       f"({bg.get('bias_source', '—')}) · {trend_s} · {dec_s}"
                       f"{rs_s}\n")
             if mz:
@@ -1274,6 +1301,9 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                     if mz.get("ext_target") is not None:
                         lv_s += (f" 延{_px(float(mz['ext_target']))}"
                                  f"({mz.get('ext_tf', '')})")
+                    if mz.get("refine"):
+                        lv_s += (f" · 细化{mz['refine'].get('tf', '15M')}"
+                                 f"{mz['refine'].get('kind', '')}")
                 header += (f"主 {mz.get('tf', '')} {mz.get('label', '')} "
                            f"{_px(float(mz['bottom']))}-"
                            f"{_px(float(mz['top']))} "
@@ -1308,8 +1338,10 @@ def _send_warning_chart(cache: KlineCache, sym: str,
             footer = ("  |  ".join(f"{e['level']} {e['desc'][:36]}"
                                    for e in all_ev[:3])
                       or "无活跃 SMC 事件（结构图）")
+            _cdir = ((config or {}).get("profile") or {}).get(
+                "chart_dir", "/tmp/charts")
             out_path = os.path.join(
-                "/tmp/charts",
+                _cdir,
                 f"{sym.replace('/', '_').replace(':', '_')}_ladder.png")
             path = make_ladder_panel(panels, sym, out_path,
                                      header=header, footer=footer,
@@ -1969,10 +2001,46 @@ def _zones_from_tfs(info):
     return out
 
 
+def _attach_refine(zone, ob15):
+    """1H 区域内同向 15M OB/FVG → zone["refine"] (只用于执行细化)"""
+    if not zone or not ob15:
+        return
+    want = "bullish" if zone.get("side") == "support" else "bearish"
+    try:
+        zt, zb = float(zone["top"]), float(zone["bottom"])
+    except (KeyError, TypeError, ValueError):
+        return
+    best = None
+    for z in ob15:
+        if z.get("side") != want:
+            continue
+        try:
+            top, bottom = float(z["top"]), float(z["bottom"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        inter = min(zt, top) - max(zb, bottom)
+        if inter <= 0:
+            continue
+        cover = inter / max(1e-9, top - bottom)
+        if cover < 0.5:
+            continue
+        score = (cover, -abs((top + bottom) / 2 - (zt + zb) / 2))
+        if best is None or score > best[0]:
+            best = (score, z)
+    if best:
+        z = best[1]
+        zone["refine"] = {
+            "tf": "15M", "kind": z.get("kind", "OB"),
+            "label": z.get("label", z.get("kind", "OB")),
+            "top": float(z["top"]), "bottom": float(z["bottom"]),
+        }
+
+
 def do_scan(
     symbols: list[str],
     cache: KlineCache,
     config: dict,
+    profile: dict | None = None,
 ) -> dict[str, dict]:
     """新版扫描 (2026-08-04 大改造): 三柱 (关键位/波动/趋势状态) → 预警
 
@@ -2200,21 +2268,17 @@ def do_scan(
             except Exception as e:
                 logger.debug(f"background {sym}: {e}")
 
-            # ── 区域选择层: 1H/15M 同向区域 → 主/备选 ──
+            # ── 区域选择层: profile 固定一个区域主周期 ──
             setup = {}
             try:
                 if bg and bg.get("bias") in ("long", "short"):
+                    zone_tf = str((profile or {}).get("zone_tf", "1h")).lower()
                     price1 = float(df_1h["close"].iloc[-1])
                     atr1 = tfs["1h"]["atr"]
                     lv1 = tfs["1h"].get("levels") or []
-                    zones = setup_levels(lv1, "1H", atr1, price1)
-                    zones += setup_smc(
-                        (tfs["1h"].get("smc") or {}).get("zones"), "1H",
-                        atr1, price1, levels=lv1)
-                    tl1 = time_levels(daily, price1, atr1) if daily is not None else []
-                    tl15 = []
-                    a15 = 0.0
-                    lv15, ob15 = [], []
+                    tl1 = (time_levels(daily, price1, atr1)
+                           if daily is not None else [])
+                    a15, p15, lv15, ob15, tl15 = 0.0, price1, [], [], []
                     df15 = cache.get_df(sym, "15m")
                     if df15 is not None and len(df15) >= 60:
                         d15 = df15.copy()
@@ -2226,7 +2290,7 @@ def do_scan(
                         sw15 = swing_levels(d15, atr15)
                         rz15 = reaction_zones(d15, atr15)
                         lv15_pre = sw15 + rz15
-                        rel15 = _rel_from_levels(lv15_pre, p15, float(atr15[-1]))
+                        rel15 = _rel_from_levels(lv15_pre, p15, a15)
                         smc15 = {}
                         if smc_on:
                             try:
@@ -2241,11 +2305,27 @@ def do_scan(
                         _tag_zone_confluence(ob15, d15, atr15, tl15, vp_cfg)
                         stand15, merged15 = merge_swing_ob(sw15, ob15, atr15)
                         lv15 = stand15 + merged15 + rz15
-                        zones += setup_levels(lv15, "15M", float(atr15[-1]), p15)
-                        zones += setup_smc(ob15, "15M", float(atr15[-1]), p15,
+
+                    # profile 决定区域主周期: 1H 系统 / 15M 系统
+                    use15 = (zone_tf == "15m" and a15 > 0
+                             and bool(lv15 or ob15))
+                    if use15:
+                        zones = setup_levels(lv15, "15M", a15, p15)
+                        zones += setup_smc(ob15, "15M", a15, p15,
                                            levels=lv15)
-                    setup = select_setup(zones, tl1 + tl15,
-                                         bg["bias"], price1, max_dist=4.0)
+                        sel_price, sel_tl = p15, (tl15 or tl1)
+                    else:
+                        zones = setup_levels(lv1, "1H", atr1, price1)
+                        zones += setup_smc(
+                            (tfs["1h"].get("smc") or {}).get("zones"), "1H",
+                            atr1, price1, levels=lv1)
+                        sel_price, sel_tl = price1, tl1
+                    setup = select_setup(zones, sel_tl, bg["bias"],
+                                         sel_price, max_dist=4.0)
+                    if not use15:
+                        # 15M 只做细化: 1H 区域内的同向 15M OB/FVG
+                        for _k in ("main", "alternate"):
+                            _attach_refine(setup.get(_k), ob15)
                     pools = {
                         "15M": {"levels": lv15, "zones": ob15},
                         "1H": {"levels": lv1,
@@ -3123,8 +3203,15 @@ def _active_symbols(all_symbols: list[str]) -> list[str]:
 # 异步主入口
 # =============================================================================
 
-async def async_main():
-    config = load_config()
+async def async_main(profile_name: str = "1h"):
+    overlay = (f"config_{profile_name}.yaml"
+               if profile_name != "1h" else None)
+    config = load_config(overlay=overlay)
+    profile = config.get("profile") or {}
+    profile.setdefault("name", "1H" if profile_name == "1h" else "15M")
+    profile.setdefault("zone_tf", "1h" if profile_name == "1h" else "15m")
+    profile.setdefault("chart_dir", "/tmp/charts")
+    tag_s = f"[{profile['name']}] "
     secrets = load_secrets()
     setup_logging(
         level=config.get("logging", {}).get("level", "INFO"),
@@ -3170,8 +3257,7 @@ async def async_main():
                        or len(pool.get("short") or []) < 10)
             if partial or pool.get("date") != today_s:
                 pool = await asyncio.get_event_loop().run_in_executor(
-                    None, _scr.screen, okx, config)
-                _scr.save_pool(pool)
+                    None, _scr.rebuild_pool, okx, config)
             pool_syms = _scr.pool_symbols(pool)
             if pool_syms:
                 symbols = pool_syms
@@ -3294,8 +3380,7 @@ async def async_main():
                     try:
                         import screener as _scr
                         new_pool = await asyncio.get_event_loop().run_in_executor(
-                            None, _scr.screen, okx, config)
-                        _scr.save_pool(new_pool)
+                            None, _scr.rebuild_pool, okx, config)
                         new_syms = _scr.pool_symbols(new_pool)
                         if set(new_syms) != set(symbols):
                             symbols = new_syms
@@ -3334,10 +3419,10 @@ async def async_main():
             await _refresh_cache_if_stale()
 
             # ── 三柱扫描 → 预警 (无方向预测) ──
-            warnings = do_scan(active_symbols, cache, config)
+            warnings = do_scan(active_symbols, cache, config, profile)
 
             if warnings:
-                lines_out = [f"━━━ ⚡预警 {scan_start.strftime('%H:%M')} 北京时间 {_current_session()} ━━━"]
+                lines_out = [f"━━━ ⚡预警 {tag_s}{scan_start.strftime('%H:%M')} 北京时间 {_current_session()} ━━━"]
 
                 def _seg_str(sd):
                     # 段位置早/中/晚不可标注: 进行中段被 close_seg(n-1) 截断,
@@ -3420,6 +3505,9 @@ async def async_main():
                         vt_s += " · 叠HVN"
                     if m.get("time_overlap"):
                         vt_s += " · 叠前日"
+                    if m.get("refine"):
+                        vt_s += (f" · 细化{m['refine'].get('tf', '15M')}"
+                                 f"{m['refine'].get('kind', '')}")
                     eta = _eta_bars(m)
                     eh = _eta_hours(m)
                     eta_s = (f" · 约{eta}根({m.get('eta_tf') or m.get('tf', '')})"
@@ -3490,7 +3578,7 @@ async def async_main():
                     for r in picked:
                         full = r["sym"]
                         res = _send_warning_chart(
-                            cache, full, r["item"], config=config)
+                            cache, full, r["item"], config=config, tag=tag_s)
                         if not res:
                             continue
                         chart_syms.append(full)
@@ -3506,7 +3594,7 @@ async def async_main():
                 if picked or l3_lines:
                     if blocks:
                         feishu.send_rich(
-                            f"⚡ 预警 {scan_start.strftime('%H:%M')} 北京时间 {_current_session()}",
+                            f"⚡ 预警 {tag_s}{scan_start.strftime('%H:%M')} 北京时间 {_current_session()}",
                             blocks)
                     else:
                         feishu.send(push_text)
@@ -3526,7 +3614,7 @@ async def async_main():
                 logger.info(f"Scan #{scan_count}: no warnings")
             # ── 等待区小时摘要 (armed 区域, 低频) ──
             try:
-                _send_watch_digest(feishu, config, time.time())
+                _send_watch_digest(feishu, config, time.time(), tag=tag_s)
             except Exception as e:
                 logger.debug(f"watch digest: {e}")
 
@@ -3534,6 +3622,10 @@ async def async_main():
             logger.error(f"Scan #{scan_count} error: {e}")
 
 def main():
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--profile", default="1h", choices=["1h", "15m"])
+    args = ap.parse_args()
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
 
@@ -3546,7 +3638,7 @@ def main():
     signal.signal(signal.SIGTERM, _shutdown)
 
     try:
-        loop.run_until_complete(async_main())
+        loop.run_until_complete(async_main(args.profile))
     except asyncio.CancelledError:
         pass
     finally:

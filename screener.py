@@ -23,6 +23,7 @@ import pandas as pd
 from relative_strength import compute_rs_groups, select_universe, asset_class
 
 POOL_PATH = os.path.join("data", "universe.json")
+LOCK_PATH = "/tmp/tradingmonitor_screen.lock"
 
 _RATE_LOCK = threading.Lock()
 _RATE_LAST = [0.0]
@@ -240,6 +241,22 @@ def screen(okx, config):
         },
         "generated_at": datetime.utcnow().isoformat(timespec="seconds"),
     }
+
+
+def rebuild_pool(okx, config, path=POOL_PATH):
+    """进程间串行重建: 双 profile 同时到 UTC 00:00 时只跑一次"""
+    import fcntl
+    today = datetime.utcnow().strftime("%Y-%m-%d")
+    with open(LOCK_PATH, "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        p = load_pool(path)
+        if (p and p.get("date") == today
+                and len(p.get("long") or []) >= 10
+                and len(p.get("short") or []) >= 10):
+            return p
+        p = screen(okx, config)
+        save_pool(p, path)
+        return p
 
 
 def save_pool(pool, path=POOL_PATH):

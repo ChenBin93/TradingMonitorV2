@@ -1,0 +1,14 @@
+# 15M 主周期监控 (日内系统) — 覆盖 config.yaml 的同名项
+profile:
+  name: "15M"
+  zone_tf: "15m"
+  chart_dir: "/tmp/charts_15m"
+
+logging:
+  file: logs/main_15m.log
+
+health:
+  port: 8081
+
+alerts:
+  holding_budget_hours: 2      # 1-2h 持仓预算 (只用于显示 超 标记)
