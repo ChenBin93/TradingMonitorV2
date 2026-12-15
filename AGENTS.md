@@ -38,7 +38,7 @@ live_trader（`--mode paper` 默认；`okx` 模式会真实下单）：
 ## 监控系统（main.py）
 - 每 5 分钟对齐已收盘 5m bar：`indicators.compute` → `relative_strength` → `signals` → `main.py _enrich_alert`（富化）→ `market_state.scene_of` → `chart.py` 出图 → 飞书。
 - 实际主循环走 `do_scan`：`key_levels` 关键位 + `early_warning.compose`（L1/L2/L3）+ `market_structure` 道氏状态 → 文本/图表；`signals.py` 的 `SIGNALS` 当前不在主循环内。
-- 双 profile（2026-12-15）：`--profile 1h`（默认，区域只用 1H；15M 仅用于 1H 区域内 OB/FVG 细化与执行）与 `--profile 15m`（区域/目标/止损都用 15M，持仓预算 1–2h）。两者共用 1H 结构 bias 与当日池；推送标题带 `[1H]`/`[15M]`，图目录 `/tmp/charts` / `/tmp/charts_15m`；池子重建用 `/tmp/tradingmonitor_screen.lock` 串行，双进程同时到 UTC 00:00 只跑一次。
+- 双 profile（2026-12-15）：`--profile 1h`（默认，区域只用 1H；15M 仅用于 1H 区域内 OB/FVG 细化与执行）与 `--profile 15m`（区域/目标/止损都用 15M，持仓预算 1–2h，订阅 5m/15m/1h/4h）。两者共用 1H 结构 bias 与当日池；推送标题带 `[1H]`/`[15M]`，图目录 `/tmp/charts` / `/tmp/charts_15m`；池子重建用 `/tmp/tradingmonitor_screen.lock` 串行，双进程同时到 UTC 00:00 只跑一次。
 - SMC 订单区域（FVG/OB）：`smc.py`（因果检测 + 触碰/拒绝/穿透状态）→ `do_scan` 追加预警 → `chart.py` 区域矩形。定义与配置见 `docs/SMC_MONITORING.md`，开关在 `config.yaml` 的 `smc` 段。描述性监控，不作方向/edge 结论。
 - 斐波那契回调（`fib.py`）：**统一以 1H 段为基准**（pivot 右 k 根确认），算 0.382/0.5/0.618/0.7 与 0.5–0.7 回调带；只在 1H 行画钢蓝色带（价格 4 ATR 内），顶部状态栏显示 `斐回调N%`（带内加 `·带内`）。纯展示回调程度，不打区域标签、不进评分。开关 `config.yaml` 的 `fib` 段。
 - 成交量分布（HVN/LVN/POC/VAH-VAL）：`volume_profile.py`（向量化，尾部 lookback，窗口因果）→ `do_scan` 追加行为预警 → `chart.py` 叠加；SMC 区域与 HVN/LVN 重叠时打 `叠HVN`/`LVN` 标签。见 `docs/VOLUME_PROFILE_MONITORING.md`，开关在 `config.yaml` 的 `volume_profile` 段。**不是逐笔订单流**。**2026-12-10 起默认关闭**（`enabled: false`）：量分布只作入场参考，不做持续监控；代码/测试保留可恢复。

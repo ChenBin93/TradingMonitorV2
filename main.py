@@ -2001,6 +2001,31 @@ def _zones_from_tfs(info):
     return out
 
 
+def _df15_of(cache, sym):
+    """15M K线: 优先原生 15m, 否则用 5m 聚合 (只取完整 3 根一组的桶)"""
+    df = cache.get_df(sym, "15m")
+    if df is not None and len(df) >= 60:
+        return df
+    df5 = cache.get_df(sym, "5m")
+    if df5 is None or len(df5) < 45:
+        return None
+    d = df5.copy()
+    if "timestamp" in d.columns:
+        d = d.sort_values("timestamp").set_index("timestamp")
+    d = d.sort_index()
+    try:
+        agg = d.resample("15min").agg(
+            {"open": "first", "high": "max", "low": "min",
+             "close": "last", "volume": "sum"})
+        cnt = d["close"].resample("15min").count()
+    except Exception:
+        return None
+    agg = agg[cnt >= 3].dropna()
+    if len(agg) < 60:
+        return None
+    return agg.reset_index()
+
+
 def _attach_refine(zone, ob15):
     """1H 区域内同向 15M OB/FVG → zone["refine"] (只用于执行细化)"""
     if not zone or not ob15:
@@ -2279,7 +2304,7 @@ def do_scan(
                     tl1 = (time_levels(daily, price1, atr1)
                            if daily is not None else [])
                     a15, p15, lv15, ob15, tl15 = 0.0, price1, [], [], []
-                    df15 = cache.get_df(sym, "15m")
+                    df15 = _df15_of(cache, sym)
                     if df15 is not None and len(df15) >= 60:
                         d15 = df15.copy()
                         if "timestamp" in d15.columns:

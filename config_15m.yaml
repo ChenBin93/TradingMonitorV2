@@ -1,4 +1,6 @@
 # 15M 主周期监控 (日内系统) — 覆盖 config.yaml 的同名项
+timeframes: [5m, 15m, 1h, 4h]
+
 profile:
   name: "15M"
   zone_tf: "15m"
