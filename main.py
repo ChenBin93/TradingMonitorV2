@@ -808,6 +808,23 @@ def _send_warning_chart(cache: KlineCache, sym: str,
         except Exception:
             pass
 
+        # ── 5M 执行面板 (15M 系统的第三行) ──
+        df5_raw = None
+        levels_5m_chart = []
+        atr5_now = atr_now
+        try:
+            df5_raw = cache.get_df(sym, "5m")
+            if df5_raw is not None and len(df5_raw) >= 60:
+                d5 = df5_raw.copy()
+                if "timestamp" in d5.columns:
+                    d5 = d5.sort_values("timestamp").reset_index(drop=True)
+                atr5 = _atr_series(d5)
+                atr5_now = float(atr5[-1]) or 1.0
+                levels_5m_chart = ([x.as_dict() for x in swing_levels(d5, atr5)]
+                                   + [x.as_dict() for x in reaction_zones(d5, atr5)])
+        except Exception:
+            pass
+
         # ── 日线 (4h resample, 大周期面板) — 独立取 4h, 不依赖 df4_raw ──
         df1d_raw = None
         levels_1d_chart = []
@@ -1157,7 +1174,8 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                     "top": float(r["top"]), "bottom": float(r["bottom"]),
                     "side": ("bullish" if z.get("side") == "support"
                              else "bearish"),
-                    "label": f"{tag}细化{r.get('kind', 'OB')}",
+                    "label": (f"{tag}细化{r.get('tf', '15M')}"
+                              f"{r.get('kind', 'OB')}"),
                     "kind": r.get("kind", "OB"),
                     "status": "", "tf": "15M", "created_at": 0,
                 }]
@@ -1176,44 +1194,59 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                     "created_at": 0,
                 }]
 
-            panels = []
-            if df4_raw is not None and len(df4_raw) >= 20:
-                panels.append({
-                    "tf": "4H", "df": df4_raw, "atr": atr4,
-                    "levels": _lvl(levels_4h_chart, "4H"),
-                    "zones": _zns(zones_chart.get("4h"), "4H"),
-                    "context_levels": _lvl(levels_1d_chart, "日线"),
-                    "context_zones": _zns(zones_chart.get("1d"), "日线", 1),
-                    "events": _collect_events(smc_item.get("4h"), "4H"),
-                })
-            if d is not None and len(d) >= 20:
-                panels.append({
-                    "tf": "1H", "df": d, "atr": float(atr[-1]),
-                    "levels": _lvl(levels, "1H"),
-                    "zones": _zns(zones_chart.get("1h"), "1H"),
-                    "context_levels": _lvl(levels_4h_chart, "4H"),
-                    "context_zones": _zns(zones_chart.get("4h"), "4H", 1),
-                    "events": _collect_events(smc_item.get("1h"), "1H"),
-                    "fib": fib_chart.get("1h"),
-                })
-            if df15_raw is not None and len(df15_raw) >= 20:
-                # 15M 是执行面板: 只画 setup 主/备选区域 + 本周期结构位,
-                # 不叠加 1H/日线上下文, 避免标注堆叠
-                lv15 = [x for x in _lvl(levels_15m_chart, "15M")
-                        if x.get("kind") != "time"]
-                zones15 = (_setup_zns(main_z, "主") + _setup_zns(alt_z, "备")
+            zones_setup = (_setup_zns(main_z, "主")
+                           + _setup_zns(alt_z, "备")
                            + _refine_zns(main_z, "主")
-                           + _refine_zns(alt_z, "备")
-                           or _zns(zones_chart.get("15m"), "15M"))
-                panels.append({
-                    "tf": "15M", "df": df15_raw, "atr": atr15,
-                    "levels": lv15,
-                    "zones": zones15,
-                    "context_levels": [],
-                    "context_zones": [],
-                    "max_levels": 2,
-                    "events": _collect_events(smc_item.get("15m"), "15M"),
-                })
+                           + _refine_zns(alt_z, "备"))
+            lv15 = [x for x in _lvl(levels_15m_chart, "15M")
+                    if x.get("kind") != "time"]
+            lv5 = [x for x in _lvl(levels_5m_chart, "5M")
+                   if x.get("kind") != "time"]
+            rows = ((config or {}).get("profile") or {}).get(
+                "chart_rows") or ["4H", "1H", "15M"]
+            panels = []
+            for row in rows:
+                if row == "4H" and df4_raw is not None and len(df4_raw) >= 20:
+                    panels.append({
+                        "tf": "4H", "df": df4_raw, "atr": atr4,
+                        "levels": _lvl(levels_4h_chart, "4H"),
+                        "zones": _zns(zones_chart.get("4h"), "4H"),
+                        "context_levels": _lvl(levels_1d_chart, "日线"),
+                        "context_zones": _zns(zones_chart.get("1d"), "日线", 1),
+                        "events": _collect_events(smc_item.get("4h"), "4H"),
+                    })
+                elif row == "1H" and d is not None and len(d) >= 20:
+                    panels.append({
+                        "tf": "1H", "df": d, "atr": float(atr[-1]),
+                        "levels": _lvl(levels, "1H"),
+                        "zones": _zns(zones_chart.get("1h"), "1H"),
+                        "context_levels": _lvl(levels_4h_chart, "4H"),
+                        "context_zones": _zns(zones_chart.get("4h"), "4H", 1),
+                        "events": _collect_events(smc_item.get("1h"), "1H"),
+                        "fib": fib_chart.get("1h"),
+                    })
+                elif row == "15M" and df15_raw is not None and len(df15_raw) >= 20:
+                    # 执行面板: setup 主/备 + 细化子区 + 本周期结构位
+                    panels.append({
+                        "tf": "15M", "df": df15_raw, "atr": atr15,
+                        "levels": lv15,
+                        "zones": (zones_setup
+                                  or _zns(zones_chart.get("15m"), "15M")),
+                        "context_levels": [],
+                        "context_zones": [],
+                        "max_levels": 2,
+                        "events": _collect_events(smc_item.get("15m"), "15M"),
+                    })
+                elif row == "5M" and df5_raw is not None and len(df5_raw) >= 20:
+                    panels.append({
+                        "tf": "5M", "df": df5_raw, "atr": atr5_now,
+                        "levels": lv5,
+                        "zones": zones_setup,
+                        "context_levels": [],
+                        "context_zones": [],
+                        "max_levels": 2,
+                        "events": [],
+                    })
             dow_item = (item or {}).get("dow") or {}
             seg = {"up": "↑", "down": "↓"}.get(dow_item.get("seg_dir"), "—")
             if dow_item.get("seg_age") is not None:
@@ -1222,7 +1255,7 @@ def _send_warning_chart(cache: KlineCache, sym: str,
             short = sym.replace("-USDT-SWAP", "/USDT").split(":")[0]
             # 现价用最细周期的最新收盘, 避免三行/顶部价格不一致
             hdr_price = price_now
-            for _df in (df15_raw, d, df4_raw):
+            for _df in (df5_raw, df15_raw, d, df4_raw):
                 if _df is not None and len(_df):
                     hdr_price = float(_df["close"].iloc[-1])
                     break
@@ -2026,8 +2059,8 @@ def _df15_of(cache, sym):
     return agg.reset_index()
 
 
-def _attach_refine(zone, ob15):
-    """1H 区域内同向 15M OB/FVG → zone["refine"] (只用于执行细化)"""
+def _attach_refine(zone, ob15, tf="15M"):
+    """区域内同向的更小周期 OB/FVG → zone["refine"] (只用于执行细化)"""
     if not zone or not ob15:
         return
     want = "bullish" if zone.get("side") == "support" else "bearish"
@@ -2055,7 +2088,7 @@ def _attach_refine(zone, ob15):
     if best:
         z = best[1]
         zone["refine"] = {
-            "tf": "15M", "kind": z.get("kind", "OB"),
+            "tf": tf, "kind": z.get("kind", "OB"),
             "label": z.get("label", z.get("kind", "OB")),
             "top": float(z["top"]), "bottom": float(z["bottom"]),
         }
@@ -2332,6 +2365,22 @@ def do_scan(
                         lv15 = stand15 + merged15 + rz15
 
                     # profile 决定区域主周期: 1H 系统 / 15M 系统
+                    ob5 = []
+                    if zone_tf == "15m":
+                        df5 = cache.get_df(sym, "5m")
+                        if df5 is not None and len(df5) >= 60:
+                            d5 = df5.copy()
+                            if "timestamp" in d5.columns:
+                                d5 = d5.sort_values("timestamp").reset_index(drop=True)
+                            a5 = _atr_series(d5)
+                            p5 = float(d5["close"].iloc[-1])
+                            try:
+                                smc5 = smc_analyze(
+                                    d5, cfg=smc_cfg, tf="5m", price=p5,
+                                    with_events=False)
+                            except Exception:
+                                smc5 = {}
+                            ob5 = smc5.get("zones") or []
                     use15 = (zone_tf == "15m" and a15 > 0
                              and bool(lv15 or ob15))
                     if use15:
@@ -2347,10 +2396,14 @@ def do_scan(
                         sel_price, sel_tl = price1, tl1
                     setup = select_setup(zones, sel_tl, bg["bias"],
                                          sel_price, max_dist=4.0)
-                    if not use15:
+                    if use15:
+                        # 15M 区域内的同向 5M OB/FVG
+                        for _k in ("main", "alternate"):
+                            _attach_refine(setup.get(_k), ob5, "5M")
+                    else:
                         # 15M 只做细化: 1H 区域内的同向 15M OB/FVG
                         for _k in ("main", "alternate"):
-                            _attach_refine(setup.get(_k), ob15)
+                            _attach_refine(setup.get(_k), ob15, "15M")
                     pools = {
                         "15M": {"levels": lv15, "zones": ob15},
                         "1H": {"levels": lv1,

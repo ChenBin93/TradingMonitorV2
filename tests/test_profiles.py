@@ -33,6 +33,10 @@ def test_attach_refine():
     main._attach_refine(zone, ob15)
     assert zone["refine"]["kind"] == "FVG"
     assert zone["refine"]["tf"] == "15M"
+    zone2 = {"side": "support", "top": 110.0, "bottom": 100.0}
+    main._attach_refine(zone2, [{"kind": "FVG", "side": "bullish",
+                                 "top": 108.0, "bottom": 105.0}], "5M")
+    assert zone2["refine"]["tf"] == "5M"
     assert zone["refine"]["top"] == 108.0
 
 

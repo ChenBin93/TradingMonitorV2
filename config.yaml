@@ -2,6 +2,7 @@
 profile:
   name: "1H"
   zone_tf: "1h"
+  chart_rows: ["4H", "1H", "15M"]
   chart_dir: "/tmp/charts"
 
 timeframes:

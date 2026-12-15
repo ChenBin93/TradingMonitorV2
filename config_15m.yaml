@@ -4,6 +4,7 @@ timeframes: [5m, 15m, 1h, 4h]
 profile:
   name: "15M"
   zone_tf: "15m"
+  chart_rows: ["1H", "15M", "5M"]
   chart_dir: "/tmp/charts_15m"
 
 logging:
