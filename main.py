@@ -1174,21 +1174,25 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                     "top": float(r["top"]), "bottom": float(r["bottom"]),
                     "side": ("bullish" if z.get("side") == "support"
                              else "bearish"),
-                    "label": (f"{tag}细化{r.get('tf', '15M')}"
-                              f"{r.get('kind', 'OB')}"),
-                    "kind": r.get("kind", "OB"),
-                    "status": "", "tf": "15M", "created_at": 0,
+                    "label": "",
+                    "kind": r.get("kind", "OB"), "role": "refine",
+                    "status": "", "tf": r.get("tf", "15M"),
+                    "created_at": 0,
                 }]
 
             def _setup_zns(z, tag):
                 """setup 主/备选区域 -> 图表区域 (贯穿可见窗口)"""
                 if not z:
                     return []
+                lab = f"{tag} {z.get('label', '区域')}"
+                r = z.get("refine")
+                if r:
+                    lab += f"·细化{r.get('tf', '15M')}{r.get('kind', 'OB')}"
                 return [{
                     "top": float(z["top"]), "bottom": float(z["bottom"]),
                     "side": ("bullish" if z.get("side") == "support"
                              else "bearish"),
-                    "label": f"{tag} {z.get('label', '区域')}",
+                    "label": lab,
                     "kind": z.get("kind", "OB"),
                     "status": "", "tf": "15M",
                     "created_at": 0,

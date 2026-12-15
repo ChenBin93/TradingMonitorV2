@@ -134,9 +134,12 @@ def _draw_row(axL, axR, df, tf, atr, n_bars=48,
     # setup 主/备区域始终保留, 其余区域只留 2 ATR 内最近 2 个;
     # 大周期上下文位 2 个, 区域 1 个
     def _is_setup(z):
-        return str(z.get("label", "")).startswith(("主", "备"))
+        return (str(z.get("label", "")).startswith(("主", "备"))
+                or z.get("role") == "refine")
 
-    setup_z = [z for z in (zones or []) if _is_setup(z)][:2]
+    _setup_all = [z for z in (zones or []) if _is_setup(z)]
+    setup_z = ([z for z in _setup_all if z.get("role") != "refine"][:2]
+               + [z for z in _setup_all if z.get("role") == "refine"])
     other_z = [z for z in (zones or []) if not _is_setup(z)]
     levels = _prune(levels, atr, price, max_levels, 3.0)
     zones = setup_z + _prune(other_z, atr, price, 2, 2.0)
@@ -407,13 +410,14 @@ def _draw_ladder_zone(ax, z, role):
     if top <= bottom:
         return
     col = C_SUP if z.get("side") == "bullish" else C_RES
-    alpha = 0.16 if role == "own" else 0.07
+    refine = z.get("role") == "refine"
+    alpha = (0.04 if refine else 0.16) if role == "own" else 0.07
     ax.axhspan(bottom, top, color=col, alpha=alpha, linewidth=0, zorder=0.5)
     # 上下边框: 重叠区域也能看清各自边界; FVG 点线, OB 实线
     kind = z.get("kind", "OB")
-    lw = 1.0 if role == "own" else 0.6
-    ls = ":" if kind == "FVG" else "-"
-    ea = 0.85 if role == "own" else 0.5
+    lw = 0.7 if refine else (1.0 if role == "own" else 0.6)
+    ls = "--" if refine else (":" if kind == "FVG" else "-")
+    ea = 0.9 if refine else (0.85 if role == "own" else 0.5)
     for py in (top, bottom):
         ax.axhline(py, color=col, linewidth=lw, linestyle=ls,
                    alpha=ea, zorder=0.9)
@@ -461,6 +465,18 @@ def _draw_right_zone(ax, z, alpha, base=0, n_show=48):
     x0 = min(max(x0, 0), n_show - 1)
     x1 = min(max(x1, x0), n_show - 1)
     col = C_SUP if z.get("side") == "bullish" else C_RES
+    if z.get("role") == "refine":
+        # 细化子区: 空心虚线, 标签放右上, 避免与主区域标签重叠
+        ax.add_patch(Rectangle(
+            (x0, bottom), max(1, x1 - x0 + 1), top - bottom,
+            facecolor="none", edgecolor=col, linewidth=0.7,
+            linestyle="--", alpha=0.85, zorder=1.15))
+        ax.text(x0 + 0.6, top, z.get("label", "细化"),
+                color=col, fontsize=5.0, ha="left", va="bottom",
+                zorder=2.5, clip_on=True, alpha=0.9,
+                bbox=dict(boxstyle="round,pad=0.05", facecolor=C_BG,
+                          edgecolor="none", alpha=0.5))
+        return
     ax.add_patch(Rectangle(
         (x0, bottom), max(1, x1 - x0 + 1), top - bottom,
         facecolor=col, alpha=alpha, edgecolor="none", zorder=0.3))
