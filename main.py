@@ -1187,7 +1187,7 @@ def _send_warning_chart(cache: KlineCache, sym: str,
                 lab = f"{tag} {z.get('label', '区域')}"
                 r = z.get("refine")
                 if r:
-                    lab += f"·细化{r.get('tf', '15M')}{r.get('kind', 'OB')}"
+                    lab += f"·细{r.get('tf', '15M')}"
                 return [{
                     "top": float(z["top"]), "bottom": float(z["bottom"]),
                     "side": ("bullish" if z.get("side") == "support"
